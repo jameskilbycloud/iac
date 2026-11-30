@@ -25,6 +25,11 @@
     # Ports
     traefik_port_web: "{{ traefik_http_port | default(80) }}"
     traefik_port_websecure: "{{ traefik_https_port | default(443) }}"
+    # Optional internet-facing HTTPS entrypoint ("public"). Only routers that list
+    # it in their entrypoints label are served on it, so a WAN port forward to this
+    # port exposes those routers and nothing else (other hostnames get a 404).
+    # Empty = no public entrypoint.
+    traefik_port_public: "{{ traefik_public_port | default('') }}"
 
     # ACME/DNS settings
     acme_delay_before_check: "{{ acme_dns_delay | default(10) }}"
@@ -95,8 +100,16 @@
                 scheme: https
                 permanent: true
             aliasHeadersStrategy: {{ alias_headers_strategy }}
+      {% if traefik_port_public %}
+          # Routers with no entrypoints label attach to the asDefault entrypoints
+          # only, so they never land on "public" by accident.
+          asDefault: true
+      {% endif %}
         websecure:
           address: ":{{ traefik_port_websecure }}"
+      {% if traefik_port_public %}
+          asDefault: true
+      {% endif %}
           http:
             aliasHeadersStrategy: {{ alias_headers_strategy }}
             encodedCharacters:
@@ -111,6 +124,19 @@
               # disable the limit entirely.
               readTimeout: "{{ traefik_read_timeout | default('3600s') }}"
               idleTimeout: "{{ traefik_idle_timeout | default('180s') }}"
+      {% if traefik_port_public %}
+
+        # Internet-facing HTTPS. The WAN port forward targets this port, so only
+        # routers that opt in (entrypoints label includes "public") are reachable
+        # from outside. Keeps Traefik's default 60s readTimeout: nothing public
+        # needs long uploads, and it limits slow-request abuse.
+        public:
+          address: ":{{ traefik_port_public }}"
+          http:
+            aliasHeadersStrategy: {{ alias_headers_strategy }}
+            encodedCharacters:
+              allowEncodedNullCharacter: false
+      {% endif %}
 
         # Internal entry point for ping (health check) and the API; Traefik
         # creates it on :8080 by default. Declared only to set the header strategy.
@@ -373,9 +399,9 @@
             image: "{{ traefik_image }}"
             restart_policy: unless-stopped
             state: started
-            ports:
-              - "{{ traefik_port_web }}:80"
-              - "{{ traefik_port_websecure }}:443"
+            ports: >-
+              {{ [traefik_port_web ~ ':80', traefik_port_websecure ~ ':443']
+                 + ([traefik_port_public ~ ':' ~ traefik_port_public] if traefik_port_public else []) }}
             env:
               CF_DNS_API_TOKEN: "{{ cloudflare_api_token }}"
             volumes:
