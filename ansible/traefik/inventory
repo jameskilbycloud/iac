@@ -10,6 +10,9 @@ all:
         uk-bhr-p-doc-1:
           ansible_host: uk-bhr-p-doc-1.jameskilby.cloud
           traefik_dashboard_middleware: authelia@file
+          # WAN forward 82.68.36.169:443 -> doc-1:8443. Only routers that opt in to
+          # the "public" entrypoint (Plex) are reachable from the internet.
+          traefik_public_port: 8443
           # Authelia runs on doc-2.
           traefik_authelia_address: "http://192.168.4.90:9091/api/authz/forward-auth"
           # Ollama for doc-2 stacks (paperless-gpt, hoarder) that can't send the
