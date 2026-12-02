@@ -113,3 +113,19 @@ switch_vlans:
 enable_snmp: true
 snmp_location: "ServerRack"
 snmp_allowed_addresses: "192.168.3.0/24"
+
+# Local accounts besides admin (tasks/users.yml, tag `users`). Same read-only
+# REST user as sw-1: Home Assistant polls the SFP+ optic levels (rx/tx power,
+# temperature) on the house and shed fibre uplinks. Passwords are never changed
+# by the playbook; password_var (from secrets.yml) is only used to create a
+# missing user.
+user_groups:
+  - name: ha-readonly
+    comment: "Home Assistant MikroTik integration"
+    policy: "read,winbox,web,api,rest-api,!local,!telnet,!ssh,!ftp,!reboot,!write,!policy,!test,!password,!sniff,!sensitive,!romon"
+local_users:
+  - name: ha-monitor
+    group: ha-readonly
+    address: "192.168.4.0/24"   # Home Assistant polls the REST API from 192.168.4.1
+    comment: "Home Assistant"
+    password_var: ha_monitor_password
