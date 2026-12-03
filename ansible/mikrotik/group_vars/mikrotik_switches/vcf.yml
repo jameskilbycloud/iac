@@ -28,6 +28,9 @@ services_disabled:
   - ftp
   - www
   - api
+  # RouterOS 7.21+ built-in reverse proxy on 443: unused, and unlike the
+  # services below it isn't limited to the management subnets.
+  - reverse-proxy
 
 services_enabled:
   - name: ssh
