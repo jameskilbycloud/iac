@@ -6,10 +6,14 @@
 #       mgmt_mac_interfaces (per host), disable_bandwidth_server,
 #       ssh_strong_crypto, local_ca_days_valid (group_vars).
 
+# Guarded with find: some services (e.g. reverse-proxy, RouterOS 7.21+) don't
+# exist on older releases, and a bare `set` on a missing name errors.
 - name: Disable insecure services
   community.routeros.command:
     commands:
-      - /ip service set {{ item }} disabled=yes
+      - >-
+        :if ([:len [/ip service find name={{ item }}]] > 0) do={
+        /ip service set [find name={{ item }}] disabled=yes }
   loop: "{{ services_disabled }}"
   loop_control:
     label: "Disable {{ item }}"
@@ -52,6 +56,14 @@
   community.routeros.command:
     commands:
       - /tool bandwidth-server set enabled=no
+
+# MikroTik Cloud: no cloud time sync (NTP is configured). Since 7.17ish
+# ddns-enabled only takes yes|auto; auto stays off unless Back-to-Home VPN
+# needs it (BTH is revoked-and-disabled on these switches).
+- name: Disable MikroTik Cloud
+  community.routeros.command:
+    commands:
+      - /ip cloud set ddns-enabled=auto update-time=no
 
 - name: SSH strong crypto
   community.routeros.command:
