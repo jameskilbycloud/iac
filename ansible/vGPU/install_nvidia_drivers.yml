@@ -236,19 +236,26 @@
           failed_when: false
           check_mode: false
 
-        # Restarting gridd makes it re-acquire a licence from the NVIDIA cloud
-        # service, which can fail transiently. Only do it when something
-        # changed or the host is not licensed now.
-        - name: Restart NVIDIA vGPU client software (nvidia-gridd)
+        # NEVER restart nvidia-gridd on a running vGPU VM. A restart releases
+        # the lease and the new process cannot license again until the VM
+        # reboots ("Failed to update local trusted store - Maximum buffer size
+        # exceeded"): it took doc-1's licence on 2026-09-18 and 2026-12-04,
+        # both fixed only by a reboot. gridd reads the token at start, so a new
+        # token takes effect at the next boot; a driver install reboots anyway.
+        - name: Ensure nvidia-gridd is running (started, never restarted)
           ansible.builtin.systemd:
             name: nvidia-gridd
-            state: restarted
+            state: started
             enabled: true
-          when: >-
-            licence_token_copy is changed
-            or old_licence_tokens_removed is changed
-            or nvidia_installed_version != nvidia_target_version
-            or licence_before.stdout is not search('License Status\\s*:\\s*Licensed')
+
+        - name: Note that a new token applies at the next reboot
+          ansible.builtin.debug:
+            msg: >-
+              Licence token changed on {{ inventory_hostname }}. The host is still licensed
+              with its current lease; the new token is used from the next reboot.
+          when:
+            - licence_token_copy is changed or old_licence_tokens_removed is changed
+            - licence_before.stdout is search('License Status\\s*:\\s*Licensed')
 
         - name: Wait for nvidia-gridd to be active
           ansible.builtin.systemd:
@@ -307,7 +314,9 @@
 
         - name: Fail with licensing error
           ansible.builtin.fail:
-            msg: "NVIDIA vGPU licensing failed. Check output above."
+            msg: >-
+              NVIDIA vGPU licensing failed. Check output above. Do not restart nvidia-gridd
+              to fix it (that cannot recover a running VM); reboot the VM instead.
 
     - name: Show vGPU license info
       ansible.builtin.debug:
