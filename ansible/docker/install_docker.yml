@@ -2,6 +2,10 @@
 - name: Install Docker on supported Ubuntu hosts
   hosts: all
   become: yes
+  # One host at a time, stop on the first failure: a docker-ce upgrade or a
+  # daemon.json change restarts dockerd, so never do every host at once.
+  serial: 1
+  max_fail_percentage: 0
   vars:
     ansible_python_interpreter: /usr/bin/python3
     docker_gpg_url: https://download.docker.com/linux/ubuntu/gpg
@@ -52,6 +56,15 @@
       ansible.builtin.file:
         path: /etc/apt/sources.list.d/docker.list
         state: absent
+
+    # Baseline for the post-run check: every container running now must be
+    # running again after a dockerd upgrade/restart. Empty on a fresh host.
+    - name: Record running containers
+      ansible.builtin.command: docker ps --format '{{ '{{' }}.Names{{ '}}' }}'
+      register: containers_before
+      changed_when: false
+      failed_when: false
+      check_mode: false
 
   tasks:
     - name: Ensure required system packages are present
@@ -243,3 +256,42 @@
       ansible.builtin.service:
         name: systemd-journald
         state: restarted
+
+  post_tasks:
+    # Run the handlers (dockerd restart, stale-socket restarts) before checking.
+    - name: Apply pending restarts
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check Docker is healthy after the run
+      when: not ansible_check_mode
+      block:
+        - name: Wait for dockerd to answer
+          ansible.builtin.command: docker info --format '{{ '{{' }}.ServerVersion{{ '}}' }}'
+          register: docker_info
+          changed_when: false
+          until: docker_info.rc == 0
+          retries: 12
+          delay: 5
+
+        # Containers with a restart policy can take a moment to come back.
+        - name: Wait for previously running containers to be running again
+          ansible.builtin.command: docker ps --format '{{ '{{' }}.Names{{ '}}' }}'
+          register: containers_after
+          changed_when: false
+          until: >-
+            (containers_before.stdout_lines | default([]))
+            | difference(containers_after.stdout_lines) | length == 0
+          retries: 24
+          delay: 5
+          failed_when: false
+
+        - name: Fail if containers did not come back
+          ansible.builtin.fail:
+            msg: >-
+              Docker {{ docker_info.stdout }} is up on {{ inventory_hostname }}, but these
+              containers were running before the run and are not now:
+              {{ (containers_before.stdout_lines | default([])) | difference(containers_after.stdout_lines) | join(', ') }}.
+              Later hosts were not touched (serial: 1).
+          when: >-
+            (containers_before.stdout_lines | default([]))
+            | difference(containers_after.stdout_lines) | length > 0

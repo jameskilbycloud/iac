@@ -30,6 +30,30 @@
       validate_certs: false
 
   tasks:
+    # This runs on a schedule, and a switch can be off on purpose (sw-1 is
+    # powered down to save power). Skip an unreachable switch quietly instead
+    # of failing the whole run; a reachable switch that errors still fails.
+    - name: Check the switch API is reachable
+      ansible.builtin.wait_for:
+        # hostvars: under delegate_to, plain ansible_host would be localhost's.
+        host: "{{ hostvars[inventory_hostname]['ansible_host'] }}"
+        port: "{{ mikrotik_api_port | default(8729) }}"
+        timeout: 5
+      delegate_to: localhost
+      register: api_reachable
+      ignore_errors: true
+      check_mode: false
+
+    - name: Skip a switch that is off or unreachable
+      when: api_reachable is failed
+      block:
+        - name: Report the skipped switch
+          ansible.builtin.debug:
+            msg: "{{ inventory_hostname }} ({{ ansible_host }}:{{ mikrotik_api_port | default(8729) }}) is unreachable; skipping it."
+
+        - name: End this switch's run
+          ansible.builtin.meta: end_host
+
     - name: Fetch discovery neighbours
       community.routeros.api:
         path: "ip neighbor"

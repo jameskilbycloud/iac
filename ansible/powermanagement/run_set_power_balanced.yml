@@ -39,7 +39,7 @@
         collections_scan_sys_path = false
         EOF
         export ANSIBLE_CONFIG=/tmp/ansible_vmware.cfg
-        ansible-playbook {{ playbook_dir }}/set_power_balanced.yml -e @/tmp/.powermgmt_vars.yml 2>&1
+        ansible-playbook {{ playbook_dir }}/set_power_policy.yml -e power_policy=balanced -e @/tmp/.powermgmt_vars.yml 2>&1
       register: playbook_result
 
     - name: Clean up temp files

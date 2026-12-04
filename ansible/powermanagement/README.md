@@ -6,10 +6,9 @@ Automate ESXi host power management policies across your vSphere clusters using 
 
 | File | Purpose |
 |------|---------|
-| `run_set_power_low.yml` | Bootstrap wrapper - installs dependencies then runs `set_power_low.yml` |
-| `run_set_power_balanced.yml` | Bootstrap wrapper - installs dependencies then runs `set_power_balanced.yml` |
-| `set_power_low.yml` | Core playbook - sets all hosts in specified clusters to Low Power |
-| `set_power_balanced.yml` | Core playbook - sets all hosts in specified clusters to Balanced |
+| `run_set_power_low.yml` | Bootstrap wrapper - installs dependencies then runs `set_power_policy.yml` with `power_policy=low-power` |
+| `run_set_power_balanced.yml` | Bootstrap wrapper - installs dependencies then runs `set_power_policy.yml` with `power_policy=balanced` |
+| `set_power_policy.yml` | Core playbook - sets every connected host in the specified clusters to `power_policy` |
 | `requirements.yml` | Ansible Galaxy collection requirements |
 
 ## How It Works
@@ -22,6 +21,12 @@ The bootstrap wrappers (`run_set_power_*.yml`) handle all dependency management 
 4. Launches the core playbook as a subprocess with the correct collection path
 
 This approach is necessary because `community.vmware` does not officially declare support for Ansible 2.18, and Semaphore's built-in Galaxy install caching can be unreliable.
+
+## Hosts that are off, and vCenter outages
+
+Hosts are looked up through the vCenter REST API and the policy is set host by host, only on hosts that are **connected and powered on**. Hosts that are off or disconnected (for example switched off to save power) are listed as skipped and do not fail the run. Before this, one powered-off host failed the whole run with `vmodl.fault.HostNotConnected`.
+
+If vCenter answers `503` (booting or patching), the login is retried every 30 s for about 5 minutes before the run fails.
 
 ## Variables
 

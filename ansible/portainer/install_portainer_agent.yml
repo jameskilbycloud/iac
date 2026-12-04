@@ -1,7 +1,21 @@
 ---
+# Deploys the Portainer agent, one host at a time.
+#
+# Safety (same pattern as ../traefik/traefik_deploy.yml):
+#  - serial 1 + max_fail_percentage 0: a bad image takes down at most one
+#    agent, and later hosts are not touched.
+#  - The image must be an explicit portainer/agent:X.Y.Z tag (no latest).
+#  - docker_container recreates the agent only when its spec changes, so an
+#    unchanged run causes no reconnect. (Before, the container was only
+#    created from a handler on image pull, so a host that already had the
+#    image but no container never got one.)
+#  - After a change, the agent must stay running and answer on its port, or
+#    the run rolls back to the image that was running before.
 - name: Deploy Portainer agent
   hosts: all
   become: true
+  serial: 1
+  max_fail_percentage: 0
 
   vars:
     ansible_python_interpreter: /usr/bin/python3
@@ -9,22 +23,57 @@
     container_name: "portainer_agent"
     host_port: 9001
 
+  pre_tasks:
+    - name: Refuse untagged or non-semver agent images
+      ansible.builtin.assert:
+        that:
+          - portainer_agent_image is regex('^(docker\.io/)?portainer/agent:\d+\.\d+\.\d+$')
+        fail_msg: >-
+          portainer_agent_image '{{ portainer_agent_image }}' must be an explicit
+          portainer/agent:X.Y.Z tag. It has to match the Portainer server's version.
+        quiet: true
+
   tasks:
-    - name: Pull the required Portainer image
+    - name: Record the agent that is running now (for rollback)
+      community.docker.docker_container_info:
+        name: "{{ container_name }}"
+      register: previous_agent
+
+    - name: Remember the previous image
+      ansible.builtin.set_fact:
+        previous_agent_image: "{{ previous_agent.container.Config.Image if previous_agent.exists else '' }}"
+
+    - name: Pull the Portainer agent image
       community.docker.docker_image:
         name: "{{ portainer_agent_image }}"
         source: pull
-      notify: Deploy Portainer container
 
-  handlers:
-    - name: Deploy Portainer container
-      community.docker.docker_container:
-        name: "{{ container_name }}"
-        image: "{{ portainer_agent_image }}"
-        restart_policy: always
-        published_ports:
-          - "{{ host_port }}:9001"
-        volumes:
-          - /var/run/docker.sock:/var/run/docker.sock
-          - /var/lib/docker/volumes:/var/lib/docker/volumes
-          - /:/host
+    - name: Deploy the agent
+      block:
+        - name: Deploy Portainer agent container
+          ansible.builtin.include_tasks: tasks/agent_container.yml
+          vars:
+            agent_run_image: "{{ portainer_agent_image }}"
+
+      rescue:
+        - name: Agent logs
+          ansible.builtin.command:
+            cmd: docker logs --tail 40 {{ container_name }}
+          register: agent_logs
+          changed_when: false
+          failed_when: false
+
+        - name: Roll back to the previous agent
+          ansible.builtin.include_tasks: tasks/agent_container.yml
+          vars:
+            agent_run_image: "{{ previous_agent_image }}"
+          when: previous_agent_image | length > 0
+
+        - name: Fail with deployment error
+          ansible.builtin.fail:
+            msg: |
+              {{ portainer_agent_image }} did not stay up on {{ inventory_hostname }}.
+              {{ ('Rolled back to ' ~ previous_agent_image ~ '.') if previous_agent_image | length > 0
+                 else 'There was no previous agent to roll back to.' }}
+              Later hosts were not touched (serial: 1). Logs:
+              {{ agent_logs.stdout | default('') }}
