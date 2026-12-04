@@ -22,7 +22,7 @@ on:
         description: "Traefik image tag to deploy"
         type: string
         required: false
-        default: "traefik:v3.7.19"
+        default: "traefik:v3.7.20"
       deploy_test_service:
         description: "Deploy the nginx-test sidecar (set false in production)"
         type: boolean
