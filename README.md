@@ -18,7 +18,6 @@ This repository contains a complete set of automation tools for managing modern 
 iac/
 ├── ansible/                    # Configuration management and automation
 │   ├── docker/                 # Docker installation and configuration
-│   ├── holodeck/               # VMware vSphere networking (test environment)
 │   ├── portainer/              # Portainer container management
 │   ├── traefik/                # Traefik reverse proxy and Cloudflare integration
 │   ├── updates/                # System updates and maintenance

@@ -11,7 +11,6 @@ These playbooks are designed to automate common infrastructure tasks across diff
 ```
 ansible/
 ├── docker/           # Docker installation and configuration
-├── holodeck/         # VMware vSphere networking (test environment)
 ├── packerforvmware/  # Packer, Terraform, and build tools for VMware
 ├── portainer/        # Portainer container management and inventory
 ├── traefik/          # Traefik reverse proxy and Cloudflare integration
@@ -161,24 +160,6 @@ ansible-playbook vGPU/test_nvidia_container.yml
 ```
 
 ### 🏗️ VMware Infrastructure
-
-#### vSwitch Configuration (`holodeck/vSwitch.yml`)
-**Purpose**: Creates VMware vSwitches and port groups for high-performance networking.
-
-**Features**:
-- Creates vSwitch with no uplinks (internal networking)
-- Configures Jumbo frames (MTU 9000)
-- Sets up port groups with relaxed security
-- Designed for VLC networking requirements
-
-**Prerequisites**:
-- VMware Ansible collection: `community.vmware`
-- ESXi host access
-
-**Usage**:
-```bash
-ansible-playbook holodeck/vSwitch.yml
-```
 
 #### Packer Build Tools (`packerforvmware/install_packer_requirements.yml`)
 **Purpose**: Installs Packer, Terraform, Ansible, and supporting tools for VMware vSphere automation.
