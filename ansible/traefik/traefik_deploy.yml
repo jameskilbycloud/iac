@@ -596,7 +596,6 @@
       when: traefik_logs.stdout_lines | select('search', 'acme|certificate|error|WARN|ERROR') | list | length > 0
 
 
-
   post_tasks:
     - name: Deployment summary
       ansible.builtin.debug:

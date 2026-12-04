@@ -1,0 +1,25 @@
+name: Ansible checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ansible-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ansible:
+    name: ansible-lint + inventories
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Lint playbooks and check inventories
+        run: bash .github/scripts/ansible-checks.sh

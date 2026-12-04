@@ -10,7 +10,7 @@
     - name: Prompt for domain to validate
       ansible.builtin.pause:
         prompt: |
-          
+
           Enter the domain name to validate token access for.
           Press Enter to use default: {{ default_domain }}
           Domain
@@ -34,7 +34,7 @@
     - name: Prompt for Cloudflare API token if file doesn't exist
       ansible.builtin.pause:
         prompt: |
-          
+
           Enter your Cloudflare API token for validation.
           Token (input will be hidden)
         echo: false
@@ -158,12 +158,12 @@
           ✅ Token status: Active
           ✅ Zone access: {{ required_domain }} accessible
           ✅ DNS permissions: Read/Write access confirmed
-          
+
           Domain Details:
           - Name: {{ zone_check.json.result[0].name }}
           - Zone ID: {{ zone_check.json.result[0].id }}
           - Status: {{ zone_check.json.result[0].status }}
           - DNS Records: {{ dns_record_count }} found
-          
+
           Your token is ready for Traefik deployment with {{ required_domain }}!
           ==========================================

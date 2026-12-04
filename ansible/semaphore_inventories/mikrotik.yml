@@ -1,0 +1,15 @@
+---
+# Semaphore inventory "MikrotikAdmin" (IAC-Prod). Semaphore reads this file
+# from the repo; the login comes from Semaphore.
+# Used by: MikrotikUpdateInterface, which talks to the RouterOS API from the
+# Semaphore container (hence ansible_connection: local).
+all:
+  children:
+    mikrotik:
+      hosts:
+        mikrotik-sw-1:
+          # sw-1 (CRS504) is sometimes powered off on purpose; the playbook
+          # skips it when its API port does not answer.
+          ansible_host: 192.168.3.1
+      vars:
+        ansible_connection: local

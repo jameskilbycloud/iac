@@ -31,7 +31,7 @@
     - name: Update apt cache
       apt:
         update_cache: yes
-      
+
     - name: Ensure NVIDIA Container Toolkit is installed
       apt:
         name: nvidia-container-toolkit
