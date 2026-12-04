@@ -55,14 +55,40 @@
         'nvidia' not in ((docker_daemon_json.content | b64decode | from_json).runtimes | default({}))
       notify: Restart Docker service
 
+    # nvidia-gridd only exists where the vGPU guest driver is installed
+    # (install_nvidia_drivers.yml). A host without it used to fail here with
+    # "Could not find the requested service nvidia-gridd".
+    - name: Gather service facts
+      ansible.builtin.service_facts:
+
     - name: Ensure NVIDIA vGPU licensing daemon is enabled
       ansible.builtin.systemd:
         name: nvidia-gridd
         enabled: true
       notify: Start NVIDIA gridd service
+      when: "'nvidia-gridd.service' in ansible_facts.services"
 
     - name: Flush handlers to ensure Docker is restarted before testing
       ansible.builtin.meta: flush_handlers
+
+    # Check the host driver first, so a missing or unloaded driver is
+    # reported as that, not as an OCI/CDI error from docker run
+    # (2026-07-14: "failed to initialize NVML: Driver Not Loaded").
+    - name: Check the NVIDIA driver works on the host
+      ansible.builtin.command: nvidia-smi -L
+      register: host_nvidia_smi
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Stop if the host driver is not working
+      ansible.builtin.fail:
+        msg: >-
+          nvidia-smi fails on {{ inventory_hostname }} (rc {{ host_nvidia_smi.rc }}:
+          {{ (host_nvidia_smi.stderr or host_nvidia_smi.stdout) | default('') | trim }}).
+          The toolkit is installed, but containers cannot use the GPU until the driver
+          works: run install_nvidia_guest_drivers first.
+      when: host_nvidia_smi.rc != 0
 
     - name: Run nvidia-smi inside an Ubuntu container with NVIDIA runtime
       become: true
