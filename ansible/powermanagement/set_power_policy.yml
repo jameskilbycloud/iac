@@ -1,0 +1,117 @@
+---
+# Sets the ESXi power management policy on every CONNECTED host in the given
+# clusters. Run through run_set_power_low.yml / run_set_power_balanced.yml,
+# which install the dependencies and pass power_policy.
+#
+# Hosts that are powered off or disconnected (often on purpose, to save power)
+# are skipped instead of failing the run: the cluster-wide module call used to
+# fail with vmodl.fault.HostNotConnected whenever one host was off. A vCenter
+# that is briefly unavailable (503 while it boots or patches) is retried for
+# ~5 minutes before the run fails.
+- name: Set vSphere host power management policy
+  hosts: localhost
+  gather_facts: false
+  collections:
+    - community.vmware
+
+  vars:
+    validate_certs: false
+    vcenter_api: "https://{{ vcenter_host }}/api"
+    # low-power | balanced | high-performance | custom
+    power_policy: balanced
+    _clusters: "{{ cluster_names if cluster_names is iterable and cluster_names is not string else [cluster_names] }}"
+
+  tasks:
+    - name: Check power_policy
+      ansible.builtin.assert:
+        that: power_policy in ['low-power', 'balanced', 'high-performance', 'custom']
+        fail_msg: "power_policy must be low-power, balanced, high-performance or custom (got {{ power_policy }})"
+        quiet: true
+
+    - name: Log in to the vCenter API (retries while vCenter is unavailable)
+      ansible.builtin.uri:
+        url: "{{ vcenter_api }}/session"
+        method: POST
+        url_username: "{{ vcenter_user }}"
+        url_password: "{{ vcenter_pass }}"
+        force_basic_auth: true
+        validate_certs: "{{ validate_certs }}"
+        status_code: [200, 201]
+      register: vc_session
+      until: vc_session.status in [200, 201]
+      retries: 10
+      delay: 30
+      no_log: true
+
+    - name: Run against vCenter
+      block:
+        - name: Look up the clusters
+          ansible.builtin.uri:
+            url: "{{ vcenter_api }}/vcenter/cluster?names={{ _clusters | join('&names=') }}"
+            headers:
+              vmware-api-session-id: "{{ vc_session.json }}"
+            validate_certs: "{{ validate_certs }}"
+          register: vc_clusters
+
+        - name: Fail if a cluster is missing
+          ansible.builtin.assert:
+            that: (vc_clusters.json | map(attribute='name') | list | sort) == (_clusters | sort)
+            fail_msg: >-
+              Clusters not found in vCenter:
+              {{ _clusters | difference(vc_clusters.json | map(attribute='name') | list) | join(', ') }}
+            quiet: true
+
+        - name: List the hosts in those clusters
+          ansible.builtin.uri:
+            url: "{{ vcenter_api }}/vcenter/host?clusters={{ vc_clusters.json | map(attribute='cluster') | join('&clusters=') }}"
+            headers:
+              vmware-api-session-id: "{{ vc_session.json }}"
+            validate_certs: "{{ validate_certs }}"
+          register: vc_hosts
+
+        - name: Split connected and unavailable hosts
+          ansible.builtin.set_fact:
+            connected_hosts: >-
+              {{ vc_hosts.json | selectattr('connection_state', 'equalto', 'CONNECTED')
+                 | selectattr('power_state', 'equalto', 'POWERED_ON')
+                 | map(attribute='name') | list }}
+            skipped_hosts: >-
+              {{ vc_hosts.json | rejectattr('connection_state', 'equalto', 'CONNECTED')
+                 | map(attribute='name') | list
+                 + (vc_hosts.json | selectattr('connection_state', 'equalto', 'CONNECTED')
+                    | rejectattr('power_state', 'equalto', 'POWERED_ON')
+                    | map(attribute='name') | list) }}
+
+        - name: Report hosts that are skipped (powered off or disconnected)
+          ansible.builtin.debug:
+            msg: "Skipping {{ skipped_hosts | join(', ') }}"
+          when: skipped_hosts | length > 0
+
+        - name: Set power policy to {{ power_policy }}
+          community.vmware.vmware_host_powermgmt_policy:
+            hostname: "{{ vcenter_host }}"
+            username: "{{ vcenter_user }}"
+            password: "{{ vcenter_pass }}"
+            validate_certs: "{{ validate_certs }}"
+            esxi_hostname: "{{ item }}"
+            policy: "{{ power_policy }}"
+          loop: "{{ connected_hosts }}"
+          register: power_results
+
+        - name: Display results
+          ansible.builtin.debug:
+            msg: "{{ item.item }}: {{ 'changed' if item.changed else 'already ' ~ power_policy }}"
+          loop: "{{ power_results.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+      always:
+        - name: Log out of the vCenter API
+          ansible.builtin.uri:
+            url: "{{ vcenter_api }}/session"
+            method: DELETE
+            headers:
+              vmware-api-session-id: "{{ vc_session.json }}"
+            validate_certs: "{{ validate_certs }}"
+            status_code: [200, 204]
+          failed_when: false
