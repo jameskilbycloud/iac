@@ -16,10 +16,8 @@ all:
     patch_no_reboot:
       hosts:
         # Poste mailserver (DMZ). LUKS root disk: every boot waits for the
-        # passphrase on the vSphere console. Its internal DNS name is stale
-        # (old .4.22 address), so connect by IP.
+        # passphrase on the vSphere console. DMZ address 192.168.2.50.
         uk-bhr-p-smtp-1.jameskilby.cloud:
-          ansible_host: 192.168.2.50
       vars:
         patch_reboot: false
     patch_hosts:
