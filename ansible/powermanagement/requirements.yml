@@ -1,4 +1,6 @@
 ---
+# Only for running these playbooks outside Semaphore. Semaphore uses the
+# collection bundled with its Ansible (13.5.0 -> community.vmware 6.2.0).
 collections:
   - name: community.vmware
-    version: "4.8.6"
+    version: "6.2.0"

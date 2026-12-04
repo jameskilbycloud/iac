@@ -1,7 +1,7 @@
 ---
 # Sets the ESXi power management policy on every CONNECTED host in the given
 # clusters. Run through run_set_power_low.yml / run_set_power_balanced.yml,
-# which install the dependencies and pass power_policy.
+# which pass power_policy (or pass -e power_policy=... yourself).
 #
 # Hosts that are powered off or disconnected (often on purpose, to save power)
 # are skipped instead of failing the run: the cluster-wide module call used to
@@ -17,15 +17,13 @@
   vars:
     validate_certs: false
     vcenter_api: "https://{{ vcenter_host }}/api"
-    # low-power | balanced | high-performance | custom
-    power_policy: balanced
     _clusters: "{{ cluster_names if cluster_names is iterable and cluster_names is not string else [cluster_names] }}"
 
   tasks:
     - name: Check power_policy
       ansible.builtin.assert:
-        that: power_policy in ['low-power', 'balanced', 'high-performance', 'custom']
-        fail_msg: "power_policy must be low-power, balanced, high-performance or custom (got {{ power_policy }})"
+        that: power_policy is defined and power_policy in ['low-power', 'balanced', 'high-performance', 'custom']
+        fail_msg: "power_policy must be low-power, balanced, high-performance or custom (got {{ power_policy | default('nothing') }})"
         quiet: true
 
     - name: Log in to the vCenter API (retries while vCenter is unavailable)
