@@ -207,12 +207,48 @@
             dest: /etc/nvidia/ClientConfigToken/
             mode: '0744'
             remote_src: true
+          register: licence_token_copy
 
+        # NVIDIA expects a single client configuration token in this folder.
+        # Older runs copied each new token next to the previous ones (doc-1
+        # had three). Remove every token except the current one, after the
+        # copy so the folder is never empty.
+        - name: Find older licence tokens
+          ansible.builtin.find:
+            paths: /etc/nvidia/ClientConfigToken
+            patterns: "*.tok"
+            excludes: "{{ nvidia_licence_file }}"
+          register: old_licence_tokens
+
+        - name: Remove older licence tokens
+          ansible.builtin.file:
+            path: "{{ item.path }}"
+            state: absent
+          loop: "{{ old_licence_tokens.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+          register: old_licence_tokens_removed
+
+        - name: Read the current licence status
+          ansible.builtin.command: /usr/bin/nvidia-smi -q
+          register: licence_before
+          changed_when: false
+          failed_when: false
+          check_mode: false
+
+        # Restarting gridd makes it re-acquire a licence from the NVIDIA cloud
+        # service, which can fail transiently. Only do it when something
+        # changed or the host is not licensed now.
         - name: Restart NVIDIA vGPU client software (nvidia-gridd)
           ansible.builtin.systemd:
             name: nvidia-gridd
             state: restarted
             enabled: true
+          when: >-
+            licence_token_copy is changed
+            or old_licence_tokens_removed is changed
+            or nvidia_installed_version != nvidia_target_version
+            or licence_before.stdout is not search('License Status\\s*:\\s*Licensed')
 
         - name: Wait for nvidia-gridd to be active
           ansible.builtin.systemd:
@@ -226,18 +262,19 @@
           ansible.builtin.debug:
             msg: "nvidia-gridd is running."
 
-        - name: Wait for license to be applied
-          ansible.builtin.pause:
-            seconds: 30
-
-        - name: Check vGPU license status
-          ansible.builtin.shell: |
-            /usr/bin/nvidia-smi -q
+        # Licence acquisition from api.cls.licensing.nvidia.com can take a
+        # while or fail a few times before succeeding (2026-09-18 failed a
+        # fixed 30 s check and licensed later). Poll for up to ~3 minutes.
+        - name: Wait for the vGPU licence
+          ansible.builtin.command: /usr/bin/nvidia-smi -q
           environment:
             PATH: "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
           register: vgpu_info
           changed_when: false
-          failed_when: "'Unlicensed' in vgpu_info.stdout"
+          until: vgpu_info.stdout is search('License Status\\s*:\\s*Licensed')
+          retries: 18
+          delay: 10
+          check_mode: false
 
       rescue:
         - name: Get nvidia-gridd service status
