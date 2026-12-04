@@ -6,21 +6,20 @@ Automate ESXi host power management policies across your vSphere clusters using 
 
 | File | Purpose |
 |------|---------|
-| `run_set_power_low.yml` | Bootstrap wrapper - installs dependencies then runs `set_power_policy.yml` with `power_policy=low-power` |
-| `run_set_power_balanced.yml` | Bootstrap wrapper - installs dependencies then runs `set_power_policy.yml` with `power_policy=balanced` |
+| `run_set_power_low.yml` | Semaphore entry point - imports `set_power_policy.yml` with `power_policy=low-power` |
+| `run_set_power_balanced.yml` | Semaphore entry point - imports `set_power_policy.yml` with `power_policy=balanced` |
 | `set_power_policy.yml` | Core playbook - sets every connected host in the specified clusters to `power_policy` |
-| `requirements.yml` | Ansible Galaxy collection requirements |
+| `requirements.yml` | Pinned collection, only for running outside Semaphore |
 
 ## How It Works
 
-The bootstrap wrappers (`run_set_power_*.yml`) handle all dependency management automatically:
+The wrappers (`run_set_power_*.yml`) just `import_playbook` `set_power_policy.yml` with the policy set, so everything runs in one `ansible-playbook` process and each task shows in the Semaphore log.
 
-1. Installs the `PyVmomi` Python library
-2. Installs the `community.vmware` Ansible collection to a temporary path
-3. Patches the collection's Ansible version constraint for compatibility with Ansible 2.18+
-4. Launches the core playbook as a subprocess with the correct collection path
+Dependencies come from Semaphore's bundled Ansible (13.5.0: ansible-core 2.20, `community.vmware` 6.2.0, `pyVmomi`), so the collection version only changes when the Semaphore image is upgraded. Nothing is installed at run time.
 
-This approach is necessary because `community.vmware` does not officially declare support for Ansible 2.18, and Semaphore's built-in Galaxy install caching can be unreliable.
+Until December 2026 the wrappers force-installed the latest `community.vmware` from Galaxy on every run (unpinned), patched its `requires_ansible` check, and ran the real playbook in a subprocess. A new collection release could break the 15:00/18:00 schedules untested, and failures were buried in one text block.
+
+Outside Semaphore, install the pinned collection first: `ansible-galaxy collection install -r requirements.yml` (plus `pip install pyvmomi`).
 
 ## Hosts that are off, and vCenter outages
 
@@ -71,7 +70,7 @@ For energy cost savings, schedule these playbooks in Semaphore:
 
 ## Prerequisites
 
-- Ansible 2.15+
+- ansible-core 2.19+ (community.vmware 6.2.0 needs it; Semaphore has 2.20)
 - Network connectivity from the Ansible runner to vCenter
 - A vCenter user account with host power management permissions
-- All other dependencies (PyVmomi, community.vmware collection) are installed automatically by the bootstrap wrappers
+- PyVmomi and community.vmware 6.2.0: bundled with Semaphore; elsewhere see `requirements.yml`
