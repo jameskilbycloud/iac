@@ -23,6 +23,7 @@ Hosts come from `inventory` in this folder (Semaphore's `UbuntuAutoPatch` invent
 - **One host at a time, stop on failure** (`serial: 1`, `max_fail_percentage: 0`).
 - **Containers are checked.** Running containers with a restart policy are recorded before patching and must be running again after the upgrade and after the reboot, or the run stops before the next host.
 - **Docker upgrades.** When packages changed, containers holding a stale `/var/run/docker.sock` (Portainer agent, socket proxy, Beszel) are restarted.
+- **Hosts that must not be rebooted by Ansible** go in the `patch_no_reboot` group (`patch_reboot: false`), currently the Poste mailserver, whose LUKS root disk needs the passphrase typed on the console at every boot. They are upgraded and checked, and a needed reboot is reported as `REBOOT PENDING` instead of done. Note: smtp-1 has no Docker `live-restore`, so a Docker package upgrade there restarts Poste briefly.
 - **The Semaphore host is patched last** (`patch_controller` group, currently doc-2). Rebooting it mid-run would kill the run, so it is patched in a second play only after every other host succeeded, and its reboot is *scheduled* `patch_controller_reboot_delay` (2) minutes ahead with `shutdown -r` instead of waited for. The run reports success, then the host reboots. Cancel with `sudo shutdown -c`. Nothing checks that host after its reboot; look at Semaphore/Beszel/Kuma afterwards.
 
 ## Prerequisites

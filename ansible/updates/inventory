@@ -7,8 +7,21 @@
 # of waited for, so the run finishes and records its result before the host
 # (and Semaphore with it) goes down. If an earlier host fails, the run stops
 # and the controller is not touched.
+#
+# patch_no_reboot: patched but NEVER rebooted by Ansible. The run reports a
+# pending reboot instead; reboot by hand when someone can get to the console.
 all:
   children:
+    # Listed first so access problems show up before any other host is touched.
+    patch_no_reboot:
+      hosts:
+        # Poste mailserver (DMZ). LUKS root disk: every boot waits for the
+        # passphrase on the vSphere console. Its internal DNS name is stale
+        # (old .4.22 address), so connect by IP.
+        uk-bhr-p-smtp-1.jameskilby.cloud:
+          ansible_host: 192.168.2.50
+      vars:
+        patch_reboot: false
     patch_hosts:
       hosts:
         uk-bhr-p-pla-1.jameskilby.cloud:
