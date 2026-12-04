@@ -1,0 +1,21 @@
+---
+# Hosts patched by patch_ubuntu.yml (Semaphore template patch_ubuntu reads
+# this file from the repo; SSH key and become come from Semaphore).
+#
+# patch_controller: the host Semaphore itself runs on. It is patched LAST, in
+# its own play, and its reboot is scheduled a couple of minutes ahead instead
+# of waited for, so the run finishes and records its result before the host
+# (and Semaphore with it) goes down. If an earlier host fails, the run stops
+# and the controller is not touched.
+all:
+  children:
+    patch_hosts:
+      hosts:
+        uk-bhr-p-pla-1.jameskilby.cloud:
+        # Primary Docker host (aistack, Plex, Stash, Immich). A reboot here once
+        # came back without aistack; the post-reboot container check catches that.
+        uk-bhr-p-doc-1.jameskilby.cloud:
+    patch_controller:
+      hosts:
+        # Runs Semaphore (and Authelia, arr stack, Paperless, Beszel hub).
+        uk-bhr-p-doc-2.jameskilby.cloud:

@@ -1,0 +1,40 @@
+---
+- name: Check available disk space on /
+  ansible.builtin.shell: df / | awk 'NR==2 {print $5}' | tr -d '%'
+  register: disk_usage
+  changed_when: false
+  check_mode: false
+
+- name: Fail if disk usage is above 85%
+  ansible.builtin.fail:
+    msg: "Disk usage on {{ inventory_hostname }} is {{ disk_usage.stdout }}% — aborting patch to avoid filling disk during upgrade"
+  when: disk_usage.stdout | int > 85
+
+- name: Record running containers
+  ansible.builtin.include_tasks: record_containers.yml
+
+- name: Update apt-get repo and cache
+  ansible.builtin.apt:
+    update_cache: yes
+    force_apt_get: yes
+    cache_valid_time: 3600
+
+- name: Update all Debian/Ubuntu packages to their latest version
+  ansible.builtin.apt:
+    name: "*"
+    state: latest
+  register: apt_upgrade
+
+- name: Repair containers after a Docker upgrade
+  ansible.builtin.include_tasks: restart_stale_socket_containers.yml
+  when: apt_upgrade is changed
+
+- name: Remove dependencies that are no longer required.
+  ansible.builtin.apt:
+    autoremove: yes
+
+- name: Check if a reboot is required.
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+    get_checksum: no
+  register: reboot_required_file
