@@ -19,10 +19,10 @@ on:
         required: true
         default: "jameskilby.cloud"
       traefik_image:
-        description: "Traefik image tag to deploy"
+        description: "Override the Traefik image (e.g. traefik:v3.8.0). Leave blank to use the playbook default."
         type: string
         required: false
-        default: "traefik:v3.7.20"
+        default: ""
       deploy_test_service:
         description: "Deploy the nginx-test sidecar (set false in production)"
         type: boolean
@@ -121,9 +121,13 @@ jobs:
           cloudflare_api_token: "${CF_TOKEN}"
           dashboard_admin_password_hash: "${DASH_HASH}"
           wildcard_domain: "${WILDCARD}"
-          traefik_docker_image: "${IMAGE}"
           traefik_deploy_test_service: ${TEST_SVC}
           EOF
+          # Only override the image when asked: a pinned default here drifts
+          # from the playbook's (a stale override took Traefik down 2026-12-04).
+          if [ -n "$IMAGE" ]; then
+            printf 'traefik_docker_image: "%s"\n' "$IMAGE" >> "$SECRETS_FILE"
+          fi
           echo "SECRETS_FILE=$SECRETS_FILE" >> "$GITHUB_ENV"
           # Mask the file path in logs just in case
           echo "::add-mask::$CF_TOKEN"

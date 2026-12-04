@@ -348,6 +348,7 @@ Use according to your organization's policies.
 | `traefik_dashboard_middleware` | `dashboard-auth` | Middleware on the dashboard router (doc-1 uses `authelia@file`) |
 | `traefik_alias_headers_strategy` | `delete` | Drops headers that alias managed ones (`Remote_User` for `Remote-User`) |
 | `traefik_extra_routers` / `traefik_extra_services` | `{}` | Host-specific routers and services, in Traefik's own shape |
+| `traefik_min_version` | `3.7.0` | Oldest image the generated config supports; older images are refused before any change |
 | `traefik_socket_proxy_image` | `tecnativa/docker-socket-proxy:v0.5.0` | Read-only Docker API proxy |
 | `traefik_socket_proxy_host_port` | `127.0.0.1:2375` | Loopback port for host-network readers (Beszel agent) |
 

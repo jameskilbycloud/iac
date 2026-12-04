@@ -1,0 +1,54 @@
+---
+# The Traefik container, in one place so a normal deploy and a rollback use
+# the same spec. Set traefik_run_image to the image to run.
+- name: Run Traefik container ({{ traefik_run_image }})
+  community.docker.docker_container:
+    name: "{{ traefik_container_name }}"
+    image: "{{ traefik_run_image }}"
+    restart_policy: unless-stopped
+    state: started
+    ports: >-
+      {{ [traefik_port_web ~ ':80', traefik_port_websecure ~ ':443']
+         + ([traefik_port_public ~ ':' ~ traefik_port_public] if traefik_port_public else []) }}
+    env:
+      CF_DNS_API_TOKEN: "{{ cloudflare_api_token }}"
+    volumes:
+      - "{{ traefik_config_dir }}/traefik.yml:/etc/traefik/traefik.yml:ro"
+      - "{{ traefik_config_dir }}/dynamic.yml:/etc/traefik/dynamic.yml:ro"
+      - "{{ traefik_cert_dir }}:/acme"
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.traefik.rule: "Host(`{{ dashboard_domain }}`)"
+      traefik.http.routers.traefik.service: "api@internal"
+      traefik.http.routers.traefik.entrypoints: "websecure"
+      traefik.http.routers.traefik.middlewares: "dashboard-auth@file"
+    networks:
+      - name: "{{ traefik_network }}"
+      - name: "{{ socket_proxy_network }}"
+    log_driver: json-file
+    log_options:
+      max-size: "{{ log_max_size }}"
+      max-file: "{{ log_max_files }}"
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: "{{ healthcheck_interval }}"
+      timeout: "{{ healthcheck_timeout }}"
+      retries: "{{ healthcheck_retries }}"
+      start_period: "{{ healthcheck_start_period }}"
+  register: container_result
+
+- name: Wait for Traefik container to become healthy
+  community.docker.docker_container_info:
+    name: "{{ traefik_container_name }}"
+  register: container_info
+  until: >
+    container_info.container.State.Status == "running" and
+    (container_info.container.State.Health.Status | default('starting')) == "healthy"
+  retries: "{{ healthcheck_poll_retries }}"
+  delay: "{{ healthcheck_poll_delay }}"
+  failed_when: false
+
+- name: Fail if Traefik container is not healthy
+  ansible.builtin.fail:
+    msg: "Traefik ({{ traefik_run_image }}) did not become healthy. Status: {{ container_info.container.State.Health.Status | default('unknown') }}"
+  when: (container_info.container.State.Health.Status | default('unhealthy')) != "healthy"
