@@ -1,0 +1,8 @@
+---
+# Semaphore inventory "Prod vCentre" (IAC-Prod). Semaphore reads this file from
+# the repo; the login comes from Semaphore.
+# Used by: vSpherePowerLow, vSpherePowerBalanced. Those playbooks run on
+# localhost against the vCenter API; Ansible does not connect to this host.
+all:
+  hosts:
+    uk-bhr-p-vc-1.jameskilby.cloud:

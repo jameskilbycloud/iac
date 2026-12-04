@@ -1,0 +1,8 @@
+---
+# Semaphore inventory "DockerGPUHosts" (IAC-Prod). Semaphore reads this file
+# from the repo; the SSH key and become password come from Semaphore, so do not
+# add ansible_user / ansible_ssh_private_key_file here (they would override them).
+# Used by: install_nvidia_guest_drivers, install_nvidia_container_toolkit
+all:
+  hosts:
+    uk-bhr-p-doc-1.jameskilby.cloud:

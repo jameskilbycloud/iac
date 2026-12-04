@@ -1,0 +1,31 @@
+---
+# ansible-lint config for CI (.github/workflows/ansible-ci.yml).
+#
+# The "basic" profile includes the syntax check, so a playbook that would not
+# even load in Semaphore fails CI. Rules that would need behaviour changes in
+# working playbooks are warnings for now (reported, not failing); fix them when
+# you are in that file anyway.
+profile: basic
+
+# Use only the collections bundled with the pinned ansible package (the same
+# release Semaphore runs). Without this, ansible-lint installs the repo's
+# requirements.yml, which pins an old community.vmware.
+offline: true
+
+exclude_paths:
+  - .github/
+  # Old Holodeck 9.0.2 playbook, not used (Holodeck is deployed with
+  # New-HoloDeckInstance). It calls community.vmware.vmware_host_vss, which
+  # does not exist in community.vmware 6.x.
+  - ansible/holodeck-9.0.2/
+  # TrueNAS playbooks are work in progress and do not match the live NAS yet.
+  - ansible/truenas/
+  - ansible/ruenas2/
+
+warn_list:
+  - yaml[truthy]            # yes/no instead of true/false
+  - yaml[line-length]
+  - command-instead-of-module
+  - command-instead-of-shell
+  - key-order[task]
+  - jinja[spacing]
