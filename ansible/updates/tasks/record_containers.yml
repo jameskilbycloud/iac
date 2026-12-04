@@ -1,0 +1,23 @@
+---
+# Baseline for check_containers.yml: running containers that Docker should
+# bring back by itself (restart policy always / unless-stopped / on-failure).
+# Containers without a restart policy are not expected to survive a reboot.
+- name: Check for Docker
+  ansible.builtin.command: docker info --format '{{ '{{' }}.ServerVersion{{ '}}' }}'
+  register: docker_present
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Record running containers with a restart policy
+  ansible.builtin.shell: |
+    {% raw %}
+    docker ps -q | xargs -r docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}' |
+      awk '$2 ~ /^(always|unless-stopped|on-failure)$/ { sub("^/", "", $1); print $1 }' | sort
+    {% endraw %}
+  args:
+    executable: /bin/bash
+  register: containers_before
+  changed_when: false
+  check_mode: false
+  when: docker_present.rc == 0

@@ -1,0 +1,32 @@
+---
+# A docker-ce upgrade restarts dockerd. With live-restore the containers keep
+# running, but dockerd recreates /var/run/docker.sock, and containers that
+# bind-mount the socket (Portainer agent, socket proxy, Beszel...) keep the
+# dead inode: "dial unix ... connection refused" until restarted. Restart only
+# those whose socket no longer matches the host's. Same logic as the handler
+# in ../../docker/install_docker.yml. Harmless when nothing is stale.
+- name: Restart containers holding a stale Docker socket
+  ansible.builtin.shell: |
+    {% raw %}
+    set -euo pipefail
+    host_inode=$(stat -L -c %i /var/run/docker.sock)
+    for id in $(docker ps -q); do
+      pid=$(docker inspect -f '{{.State.Pid}}' "$id")
+      docker inspect -f '{{range .Mounts}}{{.Source}} {{.Destination}}{{println}}{{end}}' "$id" |
+        awk '$1 ~ /(^|\/)docker\.sock$/ { print $2 }' |
+        while read -r dest; do
+          if [ "$(stat -L -c %i "/proc/$pid/root$dest" 2>/dev/null)" != "$host_inode" ]; then
+            docker restart "$id" >/dev/null
+            docker inspect -f '{{.Name}}' "$id"
+            break
+          fi
+        done
+    done
+    {% endraw %}
+  args:
+    executable: /bin/bash
+  register: stale_socket_restart
+  changed_when: stale_socket_restart.stdout | length > 0
+  when:
+    - docker_present.rc == 0
+    - not ansible_check_mode

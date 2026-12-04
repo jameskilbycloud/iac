@@ -1,51 +1,78 @@
 ---
-- name: Update and patch Ubuntu/Debian systems
-  hosts: all
+# Patches Ubuntu hosts one at a time, and the host Semaphore runs on last.
+#
+# Inventory: ./inventory. Hosts in the patch_controller group run Semaphore
+# (or whatever is running this playbook). Rebooting one of them mid-run kills
+# the run, so they are patched in a second play, only after every other host
+# succeeded, and their reboot is SCHEDULED (patch_controller_reboot_delay
+# minutes ahead) rather than waited for: the run reports success first, then
+# the host reboots. Nothing checks that host after its reboot; the next run's
+# container baseline, Beszel and Kuma cover that.
+#
+# Docker hosts: containers with a restart policy are recorded first and must
+# be running again after the upgrade and after the reboot, or the run stops.
+# A docker-ce upgrade restarts containers that hold a stale docker.sock.
+- name: Patch hosts (one at a time)
+  hosts: "all:!patch_controller"
   gather_facts: yes
   become: yes
   serial: 1
+  max_fail_percentage: 0
   vars:
     ansible_python_interpreter: /usr/bin/python3
 
-  pre_tasks:
-    - name: Check available disk space on /
-      ansible.builtin.shell: df / | awk 'NR==2 {print $5}' | tr -d '%'
-      register: disk_usage
-      changed_when: false
-
-    - name: Fail if disk usage is above 85%
-      ansible.builtin.fail:
-        msg: "Disk usage on {{ inventory_hostname }} is {{ disk_usage.stdout }}% — aborting patch to avoid filling disk during upgrade"
-      when: disk_usage.stdout | int > 85
-
   tasks:
-    - name: Update apt-get repo and cache
-      ansible.builtin.apt:
-        update_cache: yes
-        force_apt_get: yes
-        cache_valid_time: 3600
+    - name: Upgrade packages
+      ansible.builtin.include_tasks: tasks/upgrade.yml
 
-    - name: Update all Debian/Ubuntu packages to their latest version
-      ansible.builtin.apt:
-        name: "*"
-        state: latest
-
-    - name: Check if a reboot is required.
-      ansible.builtin.stat:
-        path: /var/run/reboot-required
-        get_checksum: no
-      register: reboot_required_file
+    - name: Check containers after the upgrade
+      ansible.builtin.include_tasks: tasks/check_containers.yml
 
     - name: Reboot the Debian or Ubuntu server
-      reboot:
-        msg: "Reboot initiated by Ansible due to kernel updates"
+      ansible.builtin.reboot:
+        msg: "Reboot initiated by Ansible due to package updates"
         connect_timeout: 5
-        reboot_timeout: 300
+        reboot_timeout: 600
         pre_reboot_delay: 0
         post_reboot_delay: 30
         test_command: uptime
       when: reboot_required_file.stat.exists
 
-    - name: Remove dependencies that are no longer required.
-      ansible.builtin.apt:
-        autoremove: yes
+    - name: Check containers after the reboot
+      ansible.builtin.include_tasks: tasks/check_containers.yml
+      when: reboot_required_file.stat.exists
+
+- name: Patch the controller (Semaphore host) last
+  hosts: patch_controller
+  gather_facts: yes
+  become: yes
+  serial: 1
+  max_fail_percentage: 0
+  vars:
+    ansible_python_interpreter: /usr/bin/python3
+    patch_controller_reboot_delay: 2   # minutes
+
+  tasks:
+    # A docker-ce upgrade here restarts dockerd; live-restore keeps the
+    # Semaphore container (and this run) going.
+    - name: Upgrade packages
+      ansible.builtin.include_tasks: tasks/upgrade.yml
+
+    - name: Check containers after the upgrade
+      ansible.builtin.include_tasks: tasks/check_containers.yml
+
+    - name: Schedule the reboot (not waited for; this run ends first)
+      ansible.builtin.command: >-
+        shutdown -r +{{ patch_controller_reboot_delay }}
+        "Reboot scheduled by Ansible patch_ubuntu (controller host)"
+      when:
+        - reboot_required_file.stat.exists
+        - not ansible_check_mode
+
+    - name: Report the scheduled reboot
+      ansible.builtin.debug:
+        msg: >-
+          {{ inventory_hostname }} reboots in {{ patch_controller_reboot_delay }} minutes.
+          Semaphore will be unavailable for a few minutes; check it afterwards.
+          Cancel with: sudo shutdown -c
+      when: reboot_required_file.stat.exists

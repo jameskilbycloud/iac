@@ -1,0 +1,33 @@
+---
+# Every container recorded by record_containers.yml must be running again
+# (after the upgrade, and after a reboot). Fails the host otherwise, which
+# stops the run (serial 1, max_fail_percentage 0) before the next host.
+- name: Check containers came back
+  when:
+    - docker_present.rc == 0
+    - not ansible_check_mode
+  block:
+    - name: Wait for dockerd to answer
+      ansible.builtin.command: docker info --format '{{ '{{' }}.ServerVersion{{ '}}' }}'
+      register: docker_after
+      changed_when: false
+      until: docker_after.rc == 0
+      retries: 24
+      delay: 5
+
+    - name: Wait for the recorded containers to be running
+      ansible.builtin.command: docker ps --format '{{ '{{' }}.Names{{ '}}' }}'
+      register: containers_after
+      changed_when: false
+      until: containers_before.stdout_lines | difference(containers_after.stdout_lines) | length == 0
+      retries: 36
+      delay: 5
+      failed_when: false
+
+    - name: Fail if containers did not come back
+      ansible.builtin.fail:
+        msg: >-
+          {{ inventory_hostname }}: these containers were running before patching and
+          are not now: {{ containers_before.stdout_lines | difference(containers_after.stdout_lines) | join(', ') }}.
+          Later hosts were not patched.
+      when: containers_before.stdout_lines | difference(containers_after.stdout_lines) | length > 0

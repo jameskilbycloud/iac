@@ -16,6 +16,15 @@ This playbook performs comprehensive system updates on Ubuntu and Debian systems
 - ✅ Removes unused package dependencies (autoremove)
 - ✅ Idempotent and safe to run regularly
 
+## Docker hosts and the Semaphore host
+
+Hosts come from `inventory` in this folder (Semaphore's `UbuntuAutoPatch` inventory reads it from the repo).
+
+- **One host at a time, stop on failure** (`serial: 1`, `max_fail_percentage: 0`).
+- **Containers are checked.** Running containers with a restart policy are recorded before patching and must be running again after the upgrade and after the reboot, or the run stops before the next host.
+- **Docker upgrades.** When packages changed, containers holding a stale `/var/run/docker.sock` (Portainer agent, socket proxy, Beszel) are restarted.
+- **The Semaphore host is patched last** (`patch_controller` group, currently doc-2). Rebooting it mid-run would kill the run, so it is patched in a second play only after every other host succeeded, and its reboot is *scheduled* `patch_controller_reboot_delay` (2) minutes ahead with `shutdown -r` instead of waited for. The run reports success, then the host reboots. Cancel with `sudo shutdown -c`. Nothing checks that host after its reboot; look at Semaphore/Beszel/Kuma afterwards.
+
 ## Prerequisites
 
 ### Control Machine (Local)
