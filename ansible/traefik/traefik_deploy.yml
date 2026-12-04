@@ -3,6 +3,10 @@
   hosts: all
   become: true
   gather_facts: true
+  # One host at a time, and stop on the first failure, so a bad image or
+  # config can take down at most one Traefik (2026-12-04 took down both).
+  serial: 1
+  max_fail_percentage: 0
 
   vars:
     ansible_python_interpreter: /usr/bin/python3
@@ -56,6 +60,10 @@
     # Health check polling settings
     healthcheck_poll_retries: "{{ traefik_healthcheck_poll_retries | default(12) }}"
     healthcheck_poll_delay: "{{ traefik_healthcheck_poll_delay | default(5) }}"
+
+    # Oldest Traefik that understands the generated config (encodedCharacters,
+    # propagation.delayBeforeChecks, asDefault). An older image crash-loops on it.
+    traefik_min_version: "3.7.0"
 
     # Dashboard settings (dashboard_domain auto-generated in pre_tasks if traefik_dashboard_domain not set)
     dashboard_admin_user: "{{ traefik_dashboard_user | default('admin') }}"
@@ -265,6 +273,20 @@
         - wildcard_domain
         - dashboard_admin_password_hash
 
+    # A stale image override (Semaphore env / workflow input) is the usual way
+    # an old Traefik gets deployed against new config. Refuse before changing
+    # anything. Untagged or non-semver images (latest, digests) are refused too.
+    - name: Refuse Traefik images older than the config supports
+      ansible.builtin.assert:
+        that:
+          - traefik_image is regex('^(docker\.io/(library/)?)?traefik:v?\d+\.\d+\.\d+$')
+          - (traefik_image | regex_replace('^.*:v?', '')) is version(traefik_min_version, '>=')
+        fail_msg: >-
+          traefik_image '{{ traefik_image }}' must be an explicit traefik:vX.Y.Z tag at
+          least v{{ traefik_min_version }}. Check for a stale traefik_docker_image
+          override in the Semaphore environment or workflow inputs.
+        quiet: true
+
     - name: Set dashboard domain
       ansible.builtin.set_fact:
         dashboard_domain: "{{ traefik_dashboard_domain | default(ansible_facts['hostname'] ~ '-dash.' ~ wildcard_domain) }}"
@@ -359,6 +381,105 @@
           max-size: "{{ log_max_size }}"
           max-file: "{{ log_max_files }}"
 
+    - name: Record the Traefik that is running now (for rollback)
+      community.docker.docker_container_info:
+        name: "{{ traefik_container_name }}"
+      register: previous_traefik
+
+    - name: Remember the previous image
+      ansible.builtin.set_fact:
+        previous_traefik_image: "{{ previous_traefik.container.Config.Image if previous_traefik.exists else '' }}"
+
+    # Canary: the new image with the new config, no host ports, a throwaway
+    # /acme (tmpfs) and no Cloudflare token, so it can't touch the live
+    # certificates or bind 80/443. If it isn't healthy, nothing live changes.
+    - name: Pre-flight canary (new image + new config)
+      when: not ansible_check_mode
+      block:
+        - name: Create a staging directory for the canary config
+          ansible.builtin.tempfile:
+            state: directory
+            suffix: traefik-canary
+          register: canary_dir
+
+        - name: Stage the static config for the canary
+          ansible.builtin.copy:
+            content: "{{ traefik_static_config }}"
+            dest: "{{ canary_dir.path }}/traefik.yml"
+            mode: '0644'
+
+        - name: Stage the dynamic config for the canary
+          ansible.builtin.copy:
+            content: "{{ traefik_dynamic_config }}"
+            dest: "{{ canary_dir.path }}/dynamic.yml"
+            mode: '0644'
+
+        - name: Pull the Traefik image
+          community.docker.docker_image:
+            name: "{{ traefik_image }}"
+            source: pull
+            force_source: false
+
+        - name: Start the canary
+          community.docker.docker_container:
+            name: "{{ traefik_container_name }}-canary"
+            image: "{{ traefik_image }}"
+            state: started
+            restart_policy: "no"
+            volumes:
+              - "{{ canary_dir.path }}/traefik.yml:/etc/traefik/traefik.yml:ro"
+              - "{{ canary_dir.path }}/dynamic.yml:/etc/traefik/dynamic.yml:ro"
+            tmpfs:
+              - /acme
+            networks:
+              - name: "{{ traefik_network }}"
+              - name: "{{ socket_proxy_network }}"
+            healthcheck:
+              test: ["CMD", "traefik", "healthcheck", "--ping"]
+              interval: 3s
+              timeout: 3s
+              retries: 3
+              start_period: 2s
+
+        - name: Wait for the canary to become healthy
+          community.docker.docker_container_info:
+            name: "{{ traefik_container_name }}-canary"
+          register: canary_info
+          until: >
+            canary_info.container.State.Status != "running" or
+            (canary_info.container.State.Health.Status | default('starting')) == "healthy"
+          retries: 20
+          delay: 3
+
+        - name: Canary logs
+          ansible.builtin.command:
+            cmd: docker logs --tail 40 {{ traefik_container_name }}-canary
+          register: canary_logs
+          changed_when: false
+          failed_when: false
+
+        - name: Stop here if the new image rejects the new config
+          ansible.builtin.fail:
+            msg: |
+              {{ traefik_image }} did not start with the new config; the running Traefik
+              and its config files were NOT changed. Canary logs:
+              {{ canary_logs.stdout | default('') }}
+          when: (canary_info.container.State.Health.Status | default('unhealthy')) != "healthy"
+
+      always:
+        - name: Remove the canary
+          community.docker.docker_container:
+            name: "{{ traefik_container_name }}-canary"
+            state: absent
+          failed_when: false
+
+        - name: Remove the canary staging directory
+          ansible.builtin.file:
+            path: "{{ canary_dir.path }}"
+            state: absent
+          when: canary_dir.path is defined
+          failed_when: false
+
     - name: Write Traefik static configuration
       ansible.builtin.copy:
         content: "{{ traefik_static_config }}"
@@ -366,6 +487,7 @@
         mode: '0644'
         owner: root
         group: root
+        backup: true
       register: static_config_result
       notify: Restart Traefik container
 
@@ -376,73 +498,18 @@
         mode: '0644'
         owner: root
         group: root
+        backup: true
       register: dynamic_config_result
       notify: Restart Traefik container
 
     - name: Deploy Traefik container
       block:
-        - name: Pull Traefik Docker image
-          community.docker.docker_image:
-            name: "{{ traefik_image }}"
-            source: pull
-            force_source: false
-          register: image_pull_result
-
-        - name: Stop existing Traefik container if running
-          community.docker.docker_container:
-            name: "{{ traefik_container_name }}"
-            state: absent
-
-        - name: Start Traefik container
-          community.docker.docker_container:
-            name: "{{ traefik_container_name }}"
-            image: "{{ traefik_image }}"
-            restart_policy: unless-stopped
-            state: started
-            ports: >-
-              {{ [traefik_port_web ~ ':80', traefik_port_websecure ~ ':443']
-                 + ([traefik_port_public ~ ':' ~ traefik_port_public] if traefik_port_public else []) }}
-            env:
-              CF_DNS_API_TOKEN: "{{ cloudflare_api_token }}"
-            volumes:
-              - "{{ traefik_config_dir }}/traefik.yml:/etc/traefik/traefik.yml:ro"
-              - "{{ traefik_config_dir }}/dynamic.yml:/etc/traefik/dynamic.yml:ro"
-              - "{{ traefik_cert_dir }}:/acme"
-            labels:
-              traefik.enable: "true"
-              traefik.http.routers.traefik.rule: "Host(`{{ dashboard_domain }}`)"
-              traefik.http.routers.traefik.service: "api@internal"
-              traefik.http.routers.traefik.entrypoints: "websecure"
-              traefik.http.routers.traefik.middlewares: "dashboard-auth@file"
-            networks:
-              - name: "{{ traefik_network }}"
-              - name: "{{ socket_proxy_network }}"
-            log_driver: json-file
-            log_options:
-              max-size: "{{ log_max_size }}"
-              max-file: "{{ log_max_files }}"
-            healthcheck:
-              test: ["CMD", "traefik", "healthcheck", "--ping"]
-              interval: "{{ healthcheck_interval }}"
-              timeout: "{{ healthcheck_timeout }}"
-              retries: "{{ healthcheck_retries }}"
-              start_period: "{{ healthcheck_start_period }}"
-          register: container_result
-
-        - name: Wait for Traefik container to become healthy
-          community.docker.docker_container_info:
-            name: "{{ traefik_container_name }}"
-          register: container_info
-          until: >
-            container_info.container.State.Status == "running" and
-            (container_info.container.State.Health.Status | default('starting')) == "healthy"
-          retries: "{{ healthcheck_poll_retries }}"
-          delay: "{{ healthcheck_poll_delay }}"
-
-        - name: Fail if Traefik container is not healthy
-          ansible.builtin.fail:
-            msg: "Traefik container failed to become healthy. Status: {{ container_info.container.State.Health.Status | default('unknown') }}"
-          when: (container_info.container.State.Health.Status | default('unhealthy')) != "healthy"
+        # docker_container recreates the container only when its spec (image,
+        # env, ports, labels...) changed, so an unchanged run causes no outage.
+        - name: Deploy Traefik
+          ansible.builtin.include_tasks: tasks/traefik_container.yml
+          vars:
+            traefik_run_image: "{{ traefik_image }}"
 
       rescue:
         - name: Get Traefik container logs on failure
@@ -458,15 +525,35 @@
               Traefik deployment failed. Container logs:
               {{ failure_logs.stdout | default('No logs available') }}
 
-        - name: Cleanup failed container
-          community.docker.docker_container:
-            name: "{{ traefik_container_name }}"
-            state: absent
-          failed_when: false
+        - name: Roll back the static config
+          ansible.builtin.copy:
+            src: "{{ static_config_result.backup_file }}"
+            dest: "{{ traefik_config_dir }}/traefik.yml"
+            remote_src: true
+            mode: '0644'
+          when: static_config_result.backup_file is defined
+
+        - name: Roll back the dynamic config
+          ansible.builtin.copy:
+            src: "{{ dynamic_config_result.backup_file }}"
+            dest: "{{ traefik_config_dir }}/dynamic.yml"
+            remote_src: true
+            mode: '0644'
+          when: dynamic_config_result.backup_file is defined
+
+        - name: Roll back to the previous Traefik
+          ansible.builtin.include_tasks: tasks/traefik_container.yml
+          vars:
+            traefik_run_image: "{{ previous_traefik_image }}"
+          when: previous_traefik_image | length > 0
 
         - name: Fail with deployment error
           ansible.builtin.fail:
-            msg: "Traefik deployment failed. Check logs above for details."
+            msg: >-
+              Traefik {{ traefik_image }} failed to become healthy.
+              {{ ('Rolled back to ' ~ previous_traefik_image ~ ' and the previous config.')
+                 if previous_traefik_image | length > 0 else 'There was no previous container to roll back to.' }}
+              Later hosts were not touched (serial: 1).
 
     - name: Display Traefik container status
       ansible.builtin.debug:
