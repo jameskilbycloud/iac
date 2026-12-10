@@ -17,3 +17,12 @@ all:
         ansible_connection: ansible.netcommon.network_cli
         ansible_network_os: community.routeros.routeros
         ansible_ssh_private_key_file: ~/.ssh/id_ed25519
+    # SwOS (CSS610) switches: no API or SSH, read over SNMP by swos_port_map.yml.
+    swos:
+      hosts:
+        swos-serverswitch:
+          ansible_host: 192.168.10.241   # ServerSwitch, CSS610-8G-2S+, server rack
+        swos-office:
+          ansible_host: 192.168.10.242   # MikroTikOffice, CSS610-8P-2S+, shed
+        swos-commsrack:
+          ansible_host: 192.168.10.240   # MikroTikPOEHous, CSS610-8P-2S+, comms rack

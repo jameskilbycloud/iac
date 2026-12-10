@@ -2,7 +2,10 @@
 # Semaphore inventory "MikrotikAdmin" (IAC-Prod). Semaphore reads this file
 # from the repo; the login comes from Semaphore.
 # Used by: MikrotikUpdateInterface, which talks to the RouterOS API from the
-# Semaphore container (hence ansible_connection: local).
+# Semaphore container (hence ansible_connection: local), and the SwOS port
+# map (mikrotik/swos_port_map.yml, group swos: SNMP from the container).
+# Secrets come from the Semaphore environment: mikrotik_api_user_password
+# (RouterOS API user ansible-lldp) and swos_snmp_community.
 all:
   children:
     mikrotik:
@@ -11,5 +14,15 @@ all:
           # sw-1 (CRS504) is sometimes powered off on purpose; the playbook
           # skips it when its API port does not answer.
           ansible_host: 192.168.3.1
+      vars:
+        ansible_connection: local
+    swos:
+      hosts:
+        swos-serverswitch:
+          ansible_host: 192.168.10.241
+        swos-office:
+          ansible_host: 192.168.10.242
+        swos-commsrack:
+          ansible_host: 192.168.10.240
       vars:
         ansible_connection: local

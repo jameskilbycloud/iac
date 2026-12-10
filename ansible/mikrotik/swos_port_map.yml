@@ -1,0 +1,84 @@
+---
+# Read-only port map of the SwOS switches (CSS610s) over SNMP v2c.
+#
+# SwOS has no API or SSH and only plain-HTTP management, so this never logs
+# in: it reads the port names set in SwOS and the MAC address table, and
+# compares each port with the device MAC expected there
+# (swos_expected_macs in host_vars/<switch>/ports.yml).
+#
+# Findings, most important first:
+#   moved      - a port's expected device is now on another SwOS port (a
+#                cable was moved, so a port name is probably wrong). Fails the
+#                run when swos_fail_on_moved is true (default), so Semaphore
+#                flags it.
+#   unlabelled - a device on a port that still has its default name
+#   absent     - the expected device isn't seen (powered off or unplugged)
+#
+# Ports with swos_uplink_min_macs or more MACs (or listed in
+# swos_uplink_ports) are uplinks and not checked.
+#
+# Needs swos_snmp_community (group_vars/swos/secrets.yml, or the Semaphore
+# environment). Uses library/swos_port_map.py: pure Python, no SNMP packages.
+
+- name: SwOS port map
+  hosts: swos
+  gather_facts: false
+
+  vars:
+    swos_uplink_min_macs: 8
+    swos_fail_on_moved: true
+
+  tasks:
+    - name: Check the SNMP community is set
+      ansible.builtin.assert:
+        that: swos_snmp_community | default('') | length > 0
+        quiet: true
+        fail_msg: swos_snmp_community is not set (group_vars/swos/secrets.yml or the Semaphore environment).
+      run_once: true
+
+    # An unreachable switch is reported in the summary instead of stopping the
+    # run, so the other switches are still checked.
+    - name: Read port names and MAC table
+      swos_port_map:
+        host: "{{ ansible_host }}"
+        community: "{{ swos_snmp_community }}"
+      register: swos
+      failed_when: false
+
+    - name: Analyse all switches
+      ansible.builtin.set_fact:
+        swos_report: >-
+          {{
+            ansible_play_hosts | swos_findings(
+              ansible_play_hosts | map('extract', hostvars, 'swos') | list,
+              ansible_play_hosts | map('extract', hostvars, 'swos_expected_macs') | list,
+              ansible_play_hosts | map('extract', hostvars, 'swos_uplink_ports') | list,
+              uplink_min_macs=swos_uplink_min_macs)
+          }}
+      run_once: true
+
+    - name: Port map
+      ansible.builtin.debug:
+        msg: "{{ [inventory_hostname ~ ' (' ~ swos.sys_name | default('?') ~ ', ' ~ swos.sys_location | default('?') ~ ', ' ~ ansible_host ~ ')']
+                 + swos_report.rows[inventory_hostname] | default(['unreachable: ' ~ swos.msg | default('')]) }}"
+
+    - name: Findings
+      ansible.builtin.debug:
+        msg: >-
+          {{ swos_report.findings | map(attribute='level') | map('upper')
+             | zip(swos_report.findings | map(attribute='host'),
+                   swos_report.findings | map(attribute='port'),
+                   swos_report.findings | map(attribute='msg'))
+             | map('join', ' | ') | list
+             if swos_report.findings else 'No findings: every expected device is on its port.' }}
+      run_once: true
+
+    - name: Fail if a device has moved port
+      ansible.builtin.fail:
+        msg: >-
+          {{ swos_report.findings | selectattr('level', 'in', ['moved', 'error']) | length }}
+          SwOS port(s) moved or switch(es) unreachable; see Findings above.
+      run_once: true
+      when:
+        - swos_fail_on_moved | bool
+        - swos_report.findings | selectattr('level', 'in', ['moved', 'error']) | list | length > 0

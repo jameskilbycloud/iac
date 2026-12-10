@@ -35,10 +35,12 @@
 - name: Ensure user group, source address and comment
   community.routeros.command:
     commands:
+      # Guarded: a user whose password secret is unset was never created.
       - >-
+        :if ([:len [/user find name={{ item.name }}]] > 0) do={
         /user set [find name={{ item.name }}] group={{ item.group }}
         address="{{ item.address | default('') }}"
-        comment="{{ item.comment | default('') }} — Ansible managed"
+        comment="{{ item.comment | default('') }} — Ansible managed" }
   loop: "{{ local_users | default([]) }}"
   loop_control:
     label: "{{ item.name }} ({{ item.group }}, from {{ item.address | default('anywhere') }})"

@@ -4,10 +4,21 @@
   connection: local
   gather_facts: false
   tasks:
-    - name: Install librouteros pip package
+    # Check first, install only when missing: the pip module runs `pip freeze`
+    # on every call, which is slow and breaks on a damaged site-packages.
+    - name: Check librouteros is importable
+      ansible.builtin.command: "{{ ansible_playbook_python }} -c 'import librouteros'"
+      register: librouteros_check
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Exact version from requirements.txt, so a scheduled run never pulls
+    # whatever PyPI happens to serve that day.
+    - name: Install pinned librouteros
       ansible.builtin.pip:
-        name: librouteros
-        state: present
+        requirements: "{{ playbook_dir }}/requirements.txt"
+      when: librouteros_check.rc != 0
 
 - name: Update Mikrotik interface comments from LLDP/discovery neighbours
   hosts: mikrotik
@@ -20,14 +31,35 @@
     # "qsfp28-1-1,br-vcf".
     skip_interfaces_re: >-
       ^({{ (skip_interfaces | default(['lo', 'bridge', 'br-', 'vlan'])) | join('|') }})
+    # The API-SSL certificate is signed by each switch's own local-ca
+    # (tasks/hardening.yml). The CA certs are in files/ca/, so the connection
+    # is verified against that switch's CA and fails if anything else answers.
+    mikrotik_api_ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
+    # Neighbour identities come from whatever is plugged into the port, so they
+    # are untrusted: keep plain hostname characters and cap the length before
+    # writing them into the switch config.
+    identity_max_length: 64
+    # API login. A switch with its own API-only user (mikrotik_api_user: the
+    # ansible-lldp user on both switches) logs in as that user with
+    # mikrotik_api_user_password (secrets.yml locally, the Semaphore
+    # environment for scheduled runs) and never falls back to admin. Otherwise
+    # the inventory/Semaphore login, falling back to mikrotik_api_password.
+    api_username: "{{ mikrotik_api_user | default(ansible_user) }}"
+    api_password: >-
+      {{ mikrotik_api_user_password | default('') if mikrotik_api_user is defined
+         else ansible_password | default(mikrotik_api_password | default('')) }}
 
   module_defaults:
     group/community.routeros.api:
       hostname: "{{ ansible_host }}"
-      username: "{{ ansible_user }}"
-      password: "{{ ansible_password | default(mikrotik_api_password) }}"
+      username: "{{ api_username }}"
+      password: "{{ api_password }}"
       tls: true   # plaintext API (8728) is disabled — see services_disabled in group_vars
-      validate_certs: false
+      validate_certs: true
+      ca_path: "{{ mikrotik_api_ca_path }}"
+      # Not needed: each CA is per-switch and only ever signed that switch's
+      # cert (whose CN is a bare IP with no SAN, which hostname checks reject).
+      validate_cert_hostname: false
 
   tasks:
     # This runs on a schedule, and a switch can be off on purpose (sw-1 is
@@ -44,15 +76,30 @@
       ignore_errors: true
       check_mode: false
 
-    - name: Skip a switch that is off or unreachable
-      when: api_reachable is failed
+    - name: Skip a switch that is off, unreachable or has no API login
+      when: >-
+        api_reachable is failed
+        or api_password | length == 0
       block:
         - name: Report the skipped switch
           ansible.builtin.debug:
-            msg: "{{ inventory_hostname }} ({{ ansible_host }}:{{ mikrotik_api_port | default(8729) }}) is unreachable; skipping it."
+            msg: >-
+              {{ inventory_hostname }} skipped:
+              {{ 'API port ' ~ ansible_host ~ ':' ~ (mikrotik_api_port | default(8729)) ~ ' is unreachable'
+                 if api_reachable is failed
+                 else 'no API password for ' ~ api_username ~ ' (' ~ ('mikrotik_api_user_password' if mikrotik_api_user is defined else 'mikrotik_api_password') ~ ' in host_vars/' ~ inventory_hostname ~ '/secrets.yml or the Semaphore environment)' }}.
 
         - name: End this switch's run
           ansible.builtin.meta: end_host
+
+    - name: Check the switch's CA certificate is present
+      ansible.builtin.assert:
+        that: mikrotik_api_ca_path is file
+        quiet: true
+        fail_msg: >-
+          No CA certificate at {{ mikrotik_api_ca_path }}. Export the switch's
+          local-ca (/certificate export-certificate local-ca) and save it there,
+          so the API-SSL connection can be verified.
 
     - name: Fetch discovery neighbours
       community.routeros.api:
@@ -75,7 +122,7 @@
         neighbour_map: >-
           {{
             neighbour_map | default({})
-            | combine({_port: ((neighbour_map | default({}))[_port] | default([])) + [item.identity]})
+            | combine({_port: ((neighbour_map | default({}))[_port] | default([])) + [_identity]})
           }}
       vars:
         _port: >-
@@ -84,7 +131,11 @@
             | reject('match', skip_interfaces_re)
             | first | default('')
           }}
-      when: _port | length > 0
+        _identity: >-
+          {{ (item.identity | string | regex_replace('[^A-Za-z0-9 ._:()/@+-]', ''))[:identity_max_length] | trim }}
+      when:
+        - _port | length > 0
+        - _identity | length > 0
       loop: >-
         {{
           neighbours.msg
@@ -122,6 +173,30 @@
           name: "{{ item.key }}"
         values:
           comment: "{{ item.value }}"
+        # Fail on a typo'd or removed port instead of silently matching nothing.
+        require_matches_min: 1
       loop: "{{ static_interface_comments | default({}) | dict2items }}"
       loop_control:
         label: "{{ item.key }} -> {{ item.value }}"
+
+    # Comments are never cleared automatically: a host that is powered off
+    # (e.g. by the power-saving schedule) drops out of the neighbour table,
+    # and wiping its label every night would defeat the point. List them so
+    # a genuinely moved cable gets noticed.
+    - name: Report LLDP comments with no current neighbour
+      ansible.builtin.debug:
+        msg: >-
+          {{ _stale | length }} port(s) keep an old {{ comment_prefix | default('LLDP') }} comment
+          but see no neighbour now (device off, or moved?):
+          {{ _stale | map(attribute='name') | zip(_stale | map(attribute='comment')) | map('join', ' = ') | list }}
+      vars:
+        _stale: >-
+          {{
+            interfaces.result
+            | selectattr('comment', 'defined')
+            | selectattr('comment', 'match', (comment_prefix | default('LLDP')) ~ ': ')
+            | rejectattr('name', 'in', (neighbour_map | default({})).keys() | list)
+            | rejectattr('name', 'in', (static_interface_comments | default({})).keys() | list)
+            | list
+          }}
+      when: _stale | length > 0

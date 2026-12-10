@@ -3,7 +3,8 @@
 # All 'set' or add-if-missing — naturally idempotent.
 #
 # Vars: services_disabled, services_enabled, services_allowed_from,
-#       mgmt_mac_interfaces (per host), disable_bandwidth_server,
+#       mgmt_mac_interfaces (per host), discovery_protocols,
+#       disable_bandwidth_server,
 #       ssh_strong_crypto, local_ca_days_valid (group_vars).
 
 # Guarded with find: some services (e.g. reverse-proxy, RouterOS 7.21+) don't
@@ -50,6 +51,30 @@
         /interface list member add list=MGMT interface=$n } }
       - /tool mac-server set allowed-interface-list=MGMT
       - /tool mac-server mac-winbox set allowed-interface-list=MGMT
+
+# Neighbour discovery only on physical ports. On the default "static" list
+# the switches also announced themselves (model, RouterOS version, IP) on
+# every VLAN interface, i.e. into the VM networks, and each saw the other
+# through the management VLAN, which put wrong names in the LLDP port
+# comments (sw-1 ether1 showed sw-2). CDP is dropped: every neighbour is also
+# seen by LLDP or MNDP, and ESXi uses LLDP here. MNDP stays: it is the only
+# protocol the SwOS switches speak. Members are never removed (physical ports
+# don't go away); a new port is added on the next run.
+- name: Neighbour discovery on physical ports only
+  when: discovery_protocols is defined
+  community.routeros.command:
+    commands:
+      - >-
+        :if ([:len [/interface list find name=DISCOVERY]] = 0) do={
+        /interface list add name=DISCOVERY comment="Physical ports for neighbour discovery — Ansible managed" }
+      - >-
+        :foreach e in=[/interface ethernet find] do={
+        :local n [/interface ethernet get $e name];
+        :if ([:len [/interface list member find list=DISCOVERY interface=$n]] = 0) do={
+        /interface list member add list=DISCOVERY interface=$n } }
+      - >-
+        /ip neighbor discovery-settings set discover-interface-list=DISCOVERY
+        protocol={{ discovery_protocols | join(',') }}
 
 - name: Disable bandwidth-test server
   when: disable_bandwidth_server | default(false)
