@@ -678,8 +678,9 @@
 
     # =================================================================
     # BGP — idempotent configuration
-    # Uses the RouterOS API over TLS (port 8729, self-signed local-cert —
-    # hence validate_certs: false) for dotted parameters. The plaintext
+    # Uses the RouterOS API over TLS (port 8729) for dotted parameters. The
+    # cert is checked against this switch's local-ca in files/ca/ (see
+    # README "API TLS verification"). The plaintext
     # API (8728) is disabled by the service-hardening step above.
     # Routing ID and template use 'set' to avoid teardown
     # Filter rules are only rebuilt if the network list has changed
@@ -723,7 +724,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp instance
           register: bgp_instances
 
@@ -734,7 +736,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp instance
             add: name=default as={{ bgp_as }} router-id={{ bgp_router_id }}
           when: bgp_instances.result | length == 0
@@ -746,7 +749,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp instance
             update: >-
               .id={{ bgp_instances.result[0]['.id'] }}
@@ -761,7 +765,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
           register: bgp_connections
 
@@ -772,7 +777,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
             add: >-
               name={{ bgp_peer_name }}
@@ -796,7 +802,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
             update: >-
               .id={{ (bgp_connections.result | selectattr('name', 'equalto', bgp_peer_name) | first)['.id'] }}
@@ -823,7 +830,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
             remove: "{{ item['.id'] }}"
           # Keys are literally "remote.address" — selectattr would treat the dot
@@ -1011,7 +1019,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
           register: nsx_edge_connections
 
@@ -1024,7 +1033,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
             add: >-
               name={{ item.name }}
@@ -1051,7 +1061,8 @@
             password: "{{ mikrotik_api_password }}"
             tls: true
             port: 8729
-            validate_certs: false
+            validate_certs: true
+            ca_path: "{{ playbook_dir }}/files/ca/{{ inventory_hostname }}.pem"
             path: routing bgp connection
             update: >-
               .id={{ (nsx_edge_connections.result | selectattr('name', 'equalto', item.name) | first)['.id'] }}

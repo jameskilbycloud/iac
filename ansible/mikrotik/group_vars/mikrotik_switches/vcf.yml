@@ -49,6 +49,10 @@ services_enabled:
 #   192.168.10.0/24 house LAN (admin workstation)
 services_allowed_from: "192.168.3.0/24,192.168.4.0/24,192.168.10.0/24"
 
+# Neighbour discovery (tasks/hardening.yml): only on physical ports, and no
+# CDP. MNDP is needed to see the SwOS switches; LLDP for ESXi and the UniFi.
+discovery_protocols: [lldp, mndp]
+
 # MAC-Winbox / MAC-telnet only on the management interface (per host:
 # mgmt_mac_interfaces). Bandwidth-test server off.
 disable_bandwidth_server: true

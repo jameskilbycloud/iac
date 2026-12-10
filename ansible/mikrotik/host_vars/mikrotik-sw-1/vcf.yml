@@ -30,12 +30,26 @@ user_groups:
   - name: ha-readonly
     comment: "Home Assistant MikroTik integration"
     policy: "read,winbox,web,api,rest-api,!local,!telnet,!ssh,!ftp,!reboot,!write,!policy,!test,!password,!sniff,!sensitive,!romon"
+  - name: lldp-comments
+    comment: "update_interface_comments.yml (API only)"
+    policy: "read,write,api,!local,!telnet,!ssh,!ftp,!reboot,!policy,!test,!winbox,!password,!web,!sniff,!sensitive,!romon,!rest-api"
 local_users:
   - name: ha-monitor
     group: ha-readonly
     address: "192.168.4.0/24"   # Home Assistant polls the REST API from 192.168.4.1
     comment: "Home Assistant"
     password_var: ha_monitor_password
+  - name: ansible-lldp
+    group: lldp-comments
+    address: "192.168.4.0/24"   # Semaphore and the admin workstation
+    comment: "Ansible port comments (update_interface_comments.yml)"
+    password_var: mikrotik_api_user_password
+
+# update_interface_comments.yml logs in as the API-only user above, not admin.
+# Its password is mikrotik_api_user_password (secrets.yml; for the scheduled
+# run, the Semaphore environment). mikrotik_api_password stays admin's, for
+# the BGP tasks in provision-vcf.yml.
+mikrotik_api_user: ansible-lldp
 
 # Interface groups — referenced by name in vlan tagged_groups
 interface_groups:

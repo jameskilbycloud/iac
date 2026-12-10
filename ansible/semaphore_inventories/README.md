@@ -7,7 +7,7 @@ These are the inventories for the Semaphore project **IAC-Prod**. They live in t
 | `docker_hosts.yml` | DockerHosts (8) | install_docker, install portainer agent |
 | `docker_gpu_hosts.yml` | DockerGPUHosts (7) | install_nvidia_guest_drivers, install_nvidia_container_toolkit |
 | `vcenter.yml` | Prod vCentre (12) | vSpherePowerLow, vSpherePowerBalanced |
-| `mikrotik.yml` | MikrotikAdmin (13) | MikrotikUpdateInterface |
+| `mikrotik.yml` | MikrotikAdmin (13) | MikrotikUpdateInterface, SwOS port map (template to create) |
 | `vcf_offline_bundle.yml` | VCF Offline Bundle (14) | vcf offline bundle server |
 
 Two other Semaphore inventories already live next to their playbooks:

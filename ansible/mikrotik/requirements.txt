@@ -1,5 +1,9 @@
 # Python dependencies for MikroTik Ansible modules
 # Install into Ansible's Python environment:
 #   /opt/homebrew/Cellar/ansible/*/libexec/bin/python -m pip install -r requirements.txt
+#
+# Pinned exactly: update_interface_comments.yml installs this file on the
+# Semaphore controller when librouteros is missing, so an unpinned entry would
+# pull whatever PyPI serves on the day. Bump deliberately and test with --check.
 
-librouteros>=3.2.1
+librouteros==4.2.2

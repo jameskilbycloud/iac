@@ -1,0 +1,10 @@
+---
+# swos-commsrack: MikroTikPOEHous, CommsRack (192.168.10.240). Read by swos_port_map.yml.
+# Device MAC expected on each port, captured from the live MAC table on
+# 2026-12-10 for named ports that saw exactly one device. Ports with several
+# devices (an AP and its clients, a downstream switch) are left out; add one
+# MAC for them by hand if you want them checked.
+swos_expected_macs:
+  2: "EC:71:DB:86:D6:F4"   # FrontDoorCam1
+  6: "3C:EC:EF:40:DF:29"   # SupermicroIPMI
+  8: "00:17:88:4A:25:85"   # Hue

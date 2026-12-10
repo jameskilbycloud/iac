@@ -1,0 +1,13 @@
+---
+# swos-serverswitch: ServerSwitch, ServerRack (192.168.10.241). Read by swos_port_map.yml.
+# Device MAC expected on each port, captured from the live MAC table on
+# 2026-12-10 for named ports that saw exactly one device. Ports with several
+# devices (an AP and its clients, a downstream switch) are left out; add one
+# MAC for them by hand if you want them checked.
+swos_expected_macs:
+  1: "D8:C4:97:A5:4E:39"   # QuantaIPMI
+  3: "94:83:C4:CC:37:24"   # GL-KVM
+  5: "0C:C4:7A:C4:80:57"   # NTNX3ipmi
+  6: "0C:C4:7A:C4:80:82"   # NTNX2ipmi
+  7: "0C:C4:7A:C4:81:6C"   # NTNX1ipmi
+  8: "18:FD:74:04:87:86"   # 100GB MGMT

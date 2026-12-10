@@ -1,0 +1,9 @@
+---
+# SwOS switches (CSS610-*-2S+, SwOS 2.21). Read over SNMP only, by
+# swos_port_map.yml, which runs on the controller.
+ansible_connection: local
+ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+# Per host (host_vars/<switch>/ports.yml):
+swos_expected_macs: {}   # {port number: MAC of the device that belongs there}
+swos_uplink_ports: []    # ports to treat as uplinks even with few MACs

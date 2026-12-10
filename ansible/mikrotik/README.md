@@ -51,7 +51,11 @@ Configurations are saved to the `configs/` directory with timestamps:
 
 ## SSH Configuration
 
-The playbook uses SSH key authentication with the `admin` user and the key set in `inventory.yml` (`~/.ssh/id_ed25519`). The API tasks log in with `mikrotik_api_password` from `host_vars/<host>/secrets.yml`.
+The playbook uses SSH key authentication with the `admin` user and the key set in `inventory.yml` (`~/.ssh/id_ed25519`). The BGP API tasks log in as `admin` with `mikrotik_api_password` from `host_vars/<host>/secrets.yml`. `update_interface_comments.yml` logs in to both switches as `ansible-lldp` (`mikrotik_api_user`) with `mikrotik_api_user_password`: an API-only account, only from 192.168.4.0/24, whose group can read and write config over the API but cannot log in by SSH/Winbox/web, change users or read secrets. Semaphore needs `mikrotik_api_user_password` in the MikrotikUpdateInterface template's environment, since `secrets.yml` isn't in git.
+
+## API TLS verification
+
+API-SSL (8729) uses a certificate signed by each switch's own `local-ca` (`tasks/hardening.yml`). The CA certificates (public, no keys) are in `files/ca/<inventory_hostname>.pem`, and `update_interface_comments.yml` verifies the switch against them (`validate_certs: true`, `ca_path`), so it fails rather than sends the password if something else answers. A new switch needs its CA there first: `/certificate export-certificate local-ca`, or take the second certificate from `openssl s_client -connect <ip>:8729 -showcerts` (trust on first use over the LAN).
 
 If using a different key, update `ansible_ssh_private_key_file` in `inventory.yml`.
 
@@ -61,7 +65,8 @@ If using a different key, update `ansible_ssh_private_key_file` in `inventory.ym
 |----------|----------------------|---------|
 | `provision-vcf.yml` | `vcf` — mikrotik-sw-1 | VCF switch: bridge, VLANs + SVIs, DHCP, iBGP to the UniFi, eBGP to the NTNX1 NSX Edges, VLAN 15 transit |
 | `provision-sw-2.yml` | `l2_aggregation` — mikrotik-sw-2 | L2 aggregation switch: bridge VLAN table, management SVI, hardening, SNMP |
-| `update_interface_comments.yml` | all | Port comments from LLDP neighbours (+ static overrides) |
+| `swos_port_map.yml` | `swos` (the three CSS610s) | Read-only SNMP port map of the SwOS switches; flags moved devices (see below) |
+| `update_interface_comments.yml` | all | Port comments from LLDP neighbours (+ static overrides). Skips a switch that is off or has no API password; lists ports whose LLDP comment has no current neighbour |
 
 Both provisioning playbooks target `mikrotik_switches` and skip any host whose
 `switch_role` (set in `host_vars/<host>/`) doesn't match, so running one
@@ -70,7 +75,9 @@ without `--limit` can't reconfigure the other switch.
 Service hardening is shared by both playbooks (`tasks/hardening.yml`):
 telnet/ftp/http/plaintext API off, SSH/Winbox/HTTPS/API-SSL only from
 `services_allowed_from` (management, Semaphore/Home Assistant and house LAN
-subnets), MAC-Winbox/telnet only on `mgmt_mac_interfaces`, bandwidth-test
+subnets), MAC-Winbox/telnet only on `mgmt_mac_interfaces`, neighbour
+discovery (LLDP + MNDP, no CDP) only on physical ports (`DISCOVERY` list, so
+the switches don't announce themselves into VLANs), bandwidth-test
 off, SSH strong crypto, ed25519 host keys. Extra local accounts (e.g. Home
 Assistant's read-only `ha-monitor`) are declared per host and applied by
 `tasks/users.yml`; passwords are only set when creating a missing user.
@@ -105,3 +112,26 @@ Check the result on the switch:
 /ip route print where dst-address in 192.168.110.0/24
 ```
 
+## SwOS switches (`swos_port_map.yml`)
+
+The three CSS610s run SwOS: no API, no SSH and HTTP-only management, so Ansible never logs in to them. The playbook reads two things over SNMP v2c: the port names set in SwOS and the MAC address table. It then checks each port against `swos_expected_macs` (`host_vars/<switch>/ports.yml`, captured from the live table on 2026-12-10 for named ports with exactly one device).
+
+| Finding | Meaning |
+|---|---|
+| `MOVED` | The device expected on a port is now on another SwOS port: a cable moved, so a port name is probably wrong. Fails the run (`swos_fail_on_moved`), as does an unreachable switch. |
+| `unlabelled` | A device is on a port that still has its default name (`Port5`, `SFP+1`) |
+| `absent` | The expected device isn't seen (powered off or unplugged) |
+
+Ports with 8 or more MACs (`swos_uplink_min_macs`: uplinks, or APs with their wireless clients), or listed in `swos_uplink_ports`, are not checked.
+
+| Inventory host | IP | Switch |
+|---|---|---|
+| `swos-serverswitch` | 192.168.10.241 | ServerSwitch, CSS610-8G-2S+, server rack |
+| `swos-office` | 192.168.10.242 | MikroTikOffice, CSS610-8P-2S+, shed |
+| `swos-commsrack` | 192.168.10.240 | MikroTikPOEHous, CSS610-8P-2S+, comms rack |
+
+The SNMP community is `swos_snmp_community` in `group_vars/swos/secrets.yml` (gitignored), or in the Semaphore environment. The SNMP reads use `library/swos_port_map.py`, which is plain Python with no SNMP packages, so nothing extra has to be installed in Semaphore. The analysis is in `filter_plugins/swos.py`.
+
+```bash
+ansible-playbook -i inventory.yml swos_port_map.yml
+```

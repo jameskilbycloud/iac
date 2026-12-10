@@ -1,0 +1,8 @@
+---
+# swos-office: MikroTikOffice, Office (192.168.10.242). Read by swos_port_map.yml.
+# Device MAC expected on each port, captured from the live MAC table on
+# 2026-12-10 for named ports that saw exactly one device. Ports with several
+# devices (an AP and its clients, a downstream switch) are left out; add one
+# MAC for them by hand if you want them checked.
+swos_expected_macs:
+  5: "EC:71:DB:FE:DD:0F"   # OfficeCam
