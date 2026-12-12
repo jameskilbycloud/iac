@@ -11,6 +11,15 @@
 #    image but no container never got one.)
 #  - After a change, the agent must stay running and answer on its port, or
 #    the run rolls back to the image that was running before.
+#
+# Hardening (2026-12-12):
+#  - AGENT_SECRET: the agent only talks to a Portainer server with the same
+#    secret. Pass it as the Semaphore secret extra var portainer_agent_secret.
+#    Set AGENT_SECRET on the Portainer server FIRST: a server with a secret
+#    still manages agents without one, but agents with a secret reject a server
+#    without it (those environments go down until the server is updated).
+#  - The agent port accepts only portainer_agent_allowed_sources (the Portainer
+#    server, a TrueNAS app at 192.168.60.1); see tasks/agent_firewall.yml.
 - name: Deploy Portainer agent
   hosts: all
   become: true
@@ -19,9 +28,15 @@
 
   vars:
     ansible_python_interpreter: /usr/bin/python3
-    portainer_agent_image: "portainer/agent:2.45.0"
+    # Must match the Portainer server (EE 2.45.5 LTS on TrueNAS).
+    portainer_agent_image: "portainer/agent:2.45.5"
     container_name: "portainer_agent"
     host_port: 9001
+    # Sources allowed to reach host_port. Portainer runs as a TrueNAS app and
+    # its connections to the agents leave TrueNAS from 192.168.60.1.
+    portainer_agent_allowed_sources:
+      - 192.168.60.1/32
+    # portainer_agent_secret: no default on purpose. Semaphore secret extra var.
 
   pre_tasks:
     - name: Refuse untagged or non-semver agent images
@@ -31,6 +46,28 @@
         fail_msg: >-
           portainer_agent_image '{{ portainer_agent_image }}' must be an explicit
           portainer/agent:X.Y.Z tag. It has to match the Portainer server's version.
+        quiet: true
+
+    - name: Require the agent secret
+      ansible.builtin.assert:
+        that:
+          - portainer_agent_secret is defined
+          - portainer_agent_secret | string | length >= 32
+        fail_msg: >-
+          portainer_agent_secret is missing or shorter than 32 characters. Add it
+          as a secret extra var on the Semaphore environment, with the same value
+          as AGENT_SECRET on the Portainer server. Nothing was changed.
+        quiet: true
+      no_log: true
+
+    - name: Require at least one allowed source
+      ansible.builtin.assert:
+        that:
+          - portainer_agent_allowed_sources | length > 0
+          - portainer_agent_allowed_sources | ansible.utils.ipaddr | length == portainer_agent_allowed_sources | length
+        fail_msg: >-
+          portainer_agent_allowed_sources must list the Portainer server's
+          address(es) as IPs or CIDRs. An empty list would block every source.
         quiet: true
 
   tasks:
@@ -77,3 +114,6 @@
                  else 'There was no previous agent to roll back to.' }}
               Later hosts were not touched (serial: 1). Logs:
               {{ agent_logs.stdout | default('') }}
+
+    - name: Restrict the agent port to the Portainer server
+      ansible.builtin.include_tasks: tasks/agent_firewall.yml

@@ -1,0 +1,66 @@
+---
+# Only the Portainer server may reach the agent port.
+#
+# Docker publishes ports with DNAT, so that traffic skips ufw and the INPUT
+# chain and goes through FORWARD instead. DOCKER-USER is the chain Docker
+# leaves for our own rules. The rules match the original destination port
+# (before DNAT) and send it to a PORTAINER-AGENT chain: allowed sources return,
+# everything else is dropped. IPv6 to the port is dropped unless an IPv6 source
+# is listed.
+#
+# iptables rules are lost on reboot, and a dockerd restart rebuilds its own
+# chains. A oneshot unit tied to docker.service (PartOf + WantedBy) reapplies
+# the rules every time Docker starts. The script is idempotent.
+- name: Install the agent firewall script
+  ansible.builtin.template:
+    src: portainer-agent-firewall.sh.j2
+    dest: /usr/local/sbin/portainer-agent-firewall
+    owner: root
+    group: root
+    mode: "0755"
+  register: agent_fw_script
+
+- name: Install the agent firewall unit
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/portainer-agent-firewall.service
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      # Managed by Ansible (iac ansible/portainer). Reapplies the Portainer
+      # agent port filter every time Docker starts.
+      [Unit]
+      Description=Restrict the Portainer agent port to the Portainer server
+      After=docker.service
+      Requires=docker.service
+      PartOf=docker.service
+
+      [Service]
+      Type=oneshot
+      RemainAfterExit=yes
+      ExecStart=/usr/local/sbin/portainer-agent-firewall
+
+      [Install]
+      WantedBy=docker.service
+  register: agent_fw_unit
+
+- name: Enable the agent firewall unit
+  ansible.builtin.systemd_service:
+    name: portainer-agent-firewall.service
+    enabled: true
+    daemon_reload: "{{ agent_fw_unit is changed }}"
+
+# Restart (not just start) so a changed allow list takes effect now.
+- name: Apply the agent firewall
+  ansible.builtin.systemd_service:
+    name: portainer-agent-firewall.service
+    state: "{{ 'restarted' if (agent_fw_script is changed or agent_fw_unit is changed) else 'started' }}"
+
+- name: Read back the agent firewall chain
+  ansible.builtin.command:
+    cmd: iptables -w -S PORTAINER-AGENT
+  register: agent_fw_rules
+  changed_when: false
+  failed_when: >-
+    agent_fw_rules.rc != 0
+    or '-A PORTAINER-AGENT -j DROP' not in agent_fw_rules.stdout_lines

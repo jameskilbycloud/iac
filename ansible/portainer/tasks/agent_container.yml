@@ -1,6 +1,10 @@
 ---
 # Portainer agent container spec, shared by the deploy and the rollback in
 # ../install_portainer_agent.yml. Expects agent_run_image.
+#
+# AGENT_SECRET makes the agent accept only a Portainer server that has the same
+# secret. Without it, the agent trusts whichever server connects first after it
+# starts. no_log keeps the secret out of the task output and Semaphore's logs.
 - name: Run Portainer agent {{ agent_run_image }}
   community.docker.docker_container:
     name: "{{ container_name }}"
@@ -9,15 +13,24 @@
     restart_policy: always
     published_ports:
       - "{{ host_port }}:9001"
+    env:
+      AGENT_SECRET: "{{ portainer_agent_secret }}"
+    log_driver: json-file
+    log_options:
+      max-size: "10m"
+      max-file: "3"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - /var/lib/docker/volumes:/var/lib/docker/volumes
       - /:/host
   register: agent_container
+  no_log: true
 
 # The agent has no healthcheck. When the container changed, make sure it is
 # still running (not crash-looping) after a short settle, and that it accepts
 # connections on its port. An unchanged container is left alone.
+# Connections to 127.0.0.1 go through docker-proxy, not the DOCKER-USER
+# filter, so this check still works once the port is restricted.
 - name: Verify the agent after a change
   when: agent_container is changed and not ansible_check_mode
   block:

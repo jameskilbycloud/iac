@@ -1,0 +1,30 @@
+#!/bin/sh
+# Managed by Ansible (iac ansible/portainer/tasks/agent_firewall.yml).
+# Lets only the Portainer server reach the Portainer agent port. See that file
+# for why this lives in DOCKER-USER rather than ufw.
+set -eu
+
+PORT={{ host_port | int }}
+CHAIN=PORTAINER-AGENT
+
+apply() {
+  ipt=$1
+  shift
+  "$ipt" -w -N DOCKER-USER 2>/dev/null || true
+  "$ipt" -w -N "$CHAIN" 2>/dev/null || true
+  "$ipt" -w -F "$CHAIN"
+  for src in "$@"; do
+    "$ipt" -w -A "$CHAIN" -s "$src" -j RETURN
+  done
+  "$ipt" -w -A "$CHAIN" -j DROP
+  match="-p tcp -m conntrack --ctorigdstport $PORT --ctdir ORIGINAL -j $CHAIN"
+  # shellcheck disable=SC2086
+  "$ipt" -w -C DOCKER-USER $match 2>/dev/null || "$ipt" -w -I DOCKER-USER 1 $match
+}
+
+apply iptables {{ portainer_agent_allowed_sources | ansible.utils.ipv4 | map('quote') | join(' ') }}
+
+# IPv6 is optional: skip quietly if ip6tables or Docker's IPv6 chains are absent.
+if command -v ip6tables >/dev/null 2>&1 && ip6tables -w -S FORWARD >/dev/null 2>&1; then
+  apply ip6tables {{ portainer_agent_allowed_sources | ansible.utils.ipv6 | map('quote') | join(' ') }}
+fi

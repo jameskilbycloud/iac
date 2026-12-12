@@ -1,6 +1,8 @@
 ---
 - name: Install Docker on supported Ubuntu hosts
-  hosts: all
+  # agent_only hosts (see semaphore_inventories/docker_hosts.yml) share this
+  # inventory for the Portainer agent but must never get this play.
+  hosts: all:!agent_only
   become: yes
   # One host at a time, stop on the first failure: a docker-ce upgrade or a
   # daemon.json change restarts dockerd, so never do every host at once.
