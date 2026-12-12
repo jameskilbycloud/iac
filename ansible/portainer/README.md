@@ -120,7 +120,9 @@ The script generates `portainer-inventory.md` with a complete inventory of all y
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `portainer_agent_image` | `portainer/agent:2.19.4` | Portainer Agent Docker image |
+| `portainer_agent_image` | `portainer/agent:2.45.5` | Agent image; must match the Portainer server version |
+| `portainer_agent_secret` | none (required) | Shared `AGENT_SECRET`, at least 32 characters. Semaphore secret extra var |
+| `portainer_agent_allowed_sources` | `[192.168.60.1/32]` | Only these sources can reach the agent port |
 | `container_name` | `portainer_agent` | Name for the agent container |
 | `host_port` | `9001` | Host port to expose |
 
@@ -223,8 +225,26 @@ After deploying the agent:
 
 ### Security Considerations
 
-- **TLS**: Consider using TLS for production (requires certificates)
-- **Firewall**: Restrict port 9001 to Portainer server IP only
+The playbook enforces two controls (added 2026-12-12):
+
+- **`AGENT_SECRET`**: the agent only accepts a Portainer server with the same
+  secret. Without it, an agent trusts whichever server connects first after it
+  starts, so an agent that is not registered in Portainer can be claimed by
+  anyone who reaches the port. Rollout order matters: set `AGENT_SECRET` on the
+  Portainer server first (it keeps managing agents that have no secret), then
+  run this playbook. Agents with a secret reject a server without one.
+- **Port filter**: Docker-published ports bypass ufw, so
+  `tasks/agent_firewall.yml` installs `/usr/local/sbin/portainer-agent-firewall`
+  and the `portainer-agent-firewall.service` unit. They put a `PORTAINER-AGENT`
+  chain in `DOCKER-USER` that lets only `portainer_agent_allowed_sources` reach
+  the port and drops everything else. The unit reruns whenever Docker starts.
+  Check it with `sudo iptables -S PORTAINER-AGENT`.
+
+Hosts in the inventory's `agent_only` group (smtp-1) get the agent but are
+skipped by `install_docker`.
+
+Other notes:
+- **TLS**: the agent serves a self-signed certificate; the secret is what authenticates the server
 - **Docker Socket**: Agent has full Docker access - secure the host
 - **Network Segmentation**: Use separate networks for management traffic
 - **API Credentials**: Store Portainer credentials securely (Ansible Vault, etc.)

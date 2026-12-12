@@ -8,3 +8,11 @@ all:
     uk-bhr-p-doc-1.jameskilby.cloud:
     uk-bhr-p-doc-2.jameskilby.cloud:
     uk-bhr-p-pla-1.jameskilby.cloud:
+  children:
+    # Hosts that get the Portainer agent but that install_docker must skip.
+    # install_docker can reboot and restart dockerd; smtp-1 (Poste mailserver,
+    # DMZ 192.168.2.50) has a LUKS root disk that waits for a passphrase on the
+    # vSphere console at every boot. Its Docker is patched by patch_ubuntu.
+    agent_only:
+      hosts:
+        uk-bhr-p-smtp-1.jameskilby.cloud:
