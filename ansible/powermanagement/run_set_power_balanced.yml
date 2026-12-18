@@ -3,9 +3,9 @@
 #
 # Runs set_power_policy.yml in this same ansible-playbook process, so its tasks
 # and any failure show directly in the Semaphore log. It uses the
-# community.vmware and pyVmomi that ship with Semaphore's Ansible (13.5.0 =
+# community.vmware that ships with Semaphore's Ansible (13.5.0 =
 # community.vmware 6.2.0), so the version only changes when the Semaphore image
-# is upgraded. Before, every run force-installed the latest community.vmware
+# is upgraded; set_power_policy.yml pip-installs a pinned pyVmomi (not bundled). Before, every run force-installed the latest community.vmware
 # from Galaxy (unpinned) and patched its requires_ansible check, then ran the
 # real playbook in a subprocess and printed its output as one text block.
 - name: Set vSphere hosts to balanced

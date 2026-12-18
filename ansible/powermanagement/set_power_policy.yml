@@ -16,6 +16,7 @@
 
   vars:
     validate_certs: false
+    pyvmomi_version: 9.1.2.0
     vcenter_api: "https://{{ vcenter_host }}/api"
     _clusters: "{{ cluster_names if cluster_names is iterable and cluster_names is not string else [cluster_names] }}"
 
@@ -84,6 +85,16 @@
           ansible.builtin.debug:
             msg: "Skipping {{ skipped_hosts | join(', ') }}"
           when: skipped_hosts | length > 0
+
+        # Semaphore's bundled Ansible has community.vmware but NOT pyVmomi, so
+        # the module failed on every run where a host was on (2026-12-05 to
+        # 12-18; runs with esx-a off "passed" by skipping). Pinned, so a no-op
+        # once installed; reinstalled after a Semaphore image upgrade.
+        - name: Ensure pyVmomi is in Ansible's Python
+          ansible.builtin.pip:
+            name: "pyvmomi=={{ pyvmomi_version }}"
+            executable: "{{ ansible_playbook_python | dirname }}/pip"
+          when: connected_hosts | length > 0
 
         - name: Set power policy to {{ power_policy }}
           community.vmware.vmware_host_powermgmt_policy:
