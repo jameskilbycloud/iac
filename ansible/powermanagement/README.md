@@ -15,7 +15,7 @@ Automate ESXi host power management policies across your vSphere clusters using 
 
 The wrappers (`run_set_power_*.yml`) just `import_playbook` `set_power_policy.yml` with the policy set, so everything runs in one `ansible-playbook` process and each task shows in the Semaphore log.
 
-Dependencies come from Semaphore's bundled Ansible (13.5.0: ansible-core 2.20, `community.vmware` 6.2.0, `pyVmomi`), so the collection version only changes when the Semaphore image is upgraded. Nothing is installed at run time.
+The collection comes from Semaphore's bundled Ansible (13.5.0: ansible-core 2.20, `community.vmware` 6.2.0), so its version only changes when the Semaphore image is upgraded. That Ansible does **not** include `pyVmomi`, so the playbook pip-installs a pinned version (`pyvmomi_version`) into Ansible's own Python before setting the policy. It's a no-op once installed and reinstalls after an image upgrade. Without it, every run with a host powered on failed from 2026-12-05 to 12-18, and only runs with esx-a off passed, because there was nothing to change.
 
 Until December 2026 the wrappers force-installed the latest `community.vmware` from Galaxy on every run (unpinned), patched its `requires_ansible` check, and ran the real playbook in a subprocess. A new collection release could break the 15:00/18:00 schedules untested, and failures were buried in one text block.
 
@@ -73,4 +73,5 @@ For energy cost savings, schedule these playbooks in Semaphore:
 - ansible-core 2.19+ (community.vmware 6.2.0 needs it; Semaphore has 2.20)
 - Network connectivity from the Ansible runner to vCenter
 - A vCenter user account with host power management permissions
-- PyVmomi and community.vmware 6.2.0: bundled with Semaphore; elsewhere see `requirements.yml`
+- community.vmware 6.2.0: bundled with Semaphore; elsewhere see `requirements.yml`
+- PyVmomi: installed by the playbook (pinned `pyvmomi_version`)
