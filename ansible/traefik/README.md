@@ -52,7 +52,7 @@ Create `vars.yml` with your configuration:
 
 ```yaml
 # Traefik Configuration
-traefik_image: "traefik:v3.6.1"
+traefik_image: "traefik:v3.7.23"
 traefik_container_name: "traefik"
 traefik_network: "traefik"
 traefik_config_dir: "/opt/traefik"
@@ -205,7 +205,7 @@ Visit `https://test.example.com` to verify the test nginx service is accessible 
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `traefik_image` | `traefik:v3.6.1` | Traefik Docker image |
+| `traefik_image` | `traefik:v3.7.23` | Traefik Docker image |
 | `traefik_network` | `traefik` | Docker network name |
 | `traefik_config_dir` | `/opt/traefik` | Configuration directory |
 | `log_level` | `INFO` | Log level (DEBUG, INFO, WARN, ERROR) |
