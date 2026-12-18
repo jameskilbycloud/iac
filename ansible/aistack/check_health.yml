@@ -1,0 +1,402 @@
+---
+# AI stack / vGPU health check — designed to run on a Semaphore schedule.
+#
+# Checks (all on the docker host):
+#   - vGPU licence: nvidia-gridd running, GPU reports "Licensed", and the CLS
+#     lease has enough runway left. A CLS lease is 24h and gridd renews it
+#     every ~3.6h, so a healthy lease never drops much below ~20h; a low lease
+#     means renewals are failing and the GPU will drop to unlicensed (throttled)
+#     when it hits zero.
+#   - vGPU entitlement: optional calendar date of the NVIDIA Licensing Portal
+#     subscription end (not visible from the VM — set vgpu_entitlement_expiry).
+#   - GPU: nvidia-smi works, no uncorrectable ECC errors, GPU visible inside
+#     each GPU container.
+#   - Containers: every service in the aistack compose project exists, is
+#     running and is not unhealthy/restarting (one-shot init containers may
+#     have exited 0).
+#   - Ollama: API answers, and any loaded model is 100% on GPU (CPU spill =
+#     VRAM pressure or a lost GPU).
+#   - GPU inference probe (every health_probe_interval_hours): a real embedding
+#     request through Ollama, so a GPU that is visible but can't compute (or is
+#     throttled) is caught. Re-probes every run while it is failing.
+#   - Other GPU consumers (Plex, Stash, FileFlows, Immich ML): running, not
+#     unhealthy, GPU visible inside.
+#   - Disk: root filesystem below the usage threshold.
+#
+# Alerting goes to a Home Assistant notify service (phone push). To avoid
+# spamming on a frequent schedule, it only notifies when the set of problems
+# changes, every health_repeat_hours while a problem persists, and once on
+# recovery. State lives in /var/lib/aistack-health/ on the host.
+# The play also FAILS when anything is unhealthy, so the Semaphore task goes red.
+#
+# Usage:
+#   ansible-playbook -i ansible/semaphore_inventories/docker_gpu_hosts.yml \
+#     ansible/aistack/check_health.yml -e ha_token=...
+#   (add -e health_test_notification=true to send a test push)
+#
+# Semaphore (IAC-Prod): template "aistack_health_check", inventory
+# DockerGPUHosts (7), environment "AI Stack Health" holding the ha_token secret,
+# scheduled every 15 min. Without ha_token it still runs and goes red on a
+# problem, it just can't push. Moved here from the docker repo
+# (aistack/aistack/check-health.yml) on 2026-12-18 so Semaphore can pull it.
+
+- name: Check AI stack and vGPU health
+  hosts: "{{ health_hosts | default('all') }}"
+  become: true
+  gather_facts: false
+  vars:
+    health_namespace: "{{ aistack_namespace | default('aistack') }}"
+    health_project_dir: "/opt/{{ health_namespace }}"
+    health_state_dir: /var/lib/aistack-health
+
+    # vGPU licence
+    vgpu_lease_min_hours: 16          # normal: 20–24h. Below this = renewals failing.
+    vgpu_entitlement_expiry: ""       # NVIDIA portal subscription end, "YYYY-MM-DD"; "" = skip
+    vgpu_entitlement_warn_days: 30
+
+    # Containers whose GPU access is checked. Ones outside the aistack
+    # compose project also get a running/healthy check.
+    health_gpu_containers:
+      - "{{ health_namespace }}-ollama"
+      - "{{ health_namespace }}-comfyui"
+      # Not speaches: CPU-only since 2026-12-04 (no GPU in the container).
+      - immich_machine_learning
+      - plex
+      - stash
+      - fileflows-fileflows-1
+    # Compose services that are allowed to have exited with code 0.
+    health_oneshot_services:
+      - minio-init
+
+    health_disk_max_pct: 90
+
+    # Ollama models allowed to sit partly on the CPU. nomic-embed-text (137M,
+    # Karakeep + the probe below) only gets ~3 GB of VRAM when qwen3.6 'code'
+    # and Keystone are loaded, so it lands ~75% on CPU; that is fine for an
+    # embedder and must not page every time someone uses 'code' (2026-12-18).
+    health_cpu_ok_models:
+      - nomic-embed-text
+
+    # GPU inference probe
+    health_probe_interval_hours: 8
+    health_probe_model: nomic-embed-text
+    health_probe_timeout: 180         # seconds; a cold load can take ~2 min
+    health_probe_slow_seconds: 120
+    health_probe_force: false
+
+    # Notification
+    ha_url: http://192.168.4.1:8123
+    ha_notify_service: mobile_app_james_iphone_16_pro
+    health_repeat_hours: 6
+    health_test_notification: false
+
+  tasks:
+    # ─── Gather ────────────────────────────────────────────────────────────
+    - name: Current epoch on the host
+      ansible.builtin.command: date -u +%s
+      register: hc_now
+      changed_when: false
+
+    - name: nvidia-gridd service state
+      ansible.builtin.command: systemctl is-active nvidia-gridd
+      register: hc_gridd
+      changed_when: false
+      failed_when: false
+
+    - name: GPU summary
+      ansible.builtin.command: >-
+        nvidia-smi --query-gpu=name,ecc.errors.uncorrected.volatile.total
+        --format=csv,noheader
+      register: hc_smi
+      changed_when: false
+      failed_when: false
+
+    - name: vGPU licence status
+      # Prints one "<status>|<expiry epoch or empty>" line per GPU.
+      ansible.builtin.shell: |
+        set -o pipefail
+        nvidia-smi -q | sed -n 's/^ *License Status *: *//p' | sort -u | while read -r status; do
+          expiry=$(printf '%s\n' "$status" | sed -n 's/.*Expiry: \(.*\))$/\1/p')
+          epoch=""
+          [ -n "$expiry" ] && epoch=$(date -u -d "$expiry" +%s 2>/dev/null || true)
+          printf '%s|%s\n' "$status" "$epoch"
+        done
+      args:
+        executable: /bin/bash
+      register: hc_licence
+      changed_when: false
+      failed_when: false
+
+    - name: Compose services that should exist
+      ansible.builtin.command: docker compose config --services
+      args:
+        chdir: "{{ health_project_dir }}"
+      register: hc_services
+      changed_when: false
+      failed_when: false
+
+    - name: Compose containers and their state
+      ansible.builtin.command: >-
+        docker compose ps -a
+        --format '{{ "{{" }}.Service{{ "}}" }}|{{ "{{" }}.Name{{ "}}" }}|{{ "{{" }}.State{{ "}}" }}|{{ "{{" }}.Health{{ "}}" }}|{{ "{{" }}.ExitCode{{ "}}" }}'
+      args:
+        chdir: "{{ health_project_dir }}"
+      register: hc_ps
+      changed_when: false
+      failed_when: false
+
+    - name: GPU visible inside GPU containers
+      ansible.builtin.command: docker exec {{ item }} nvidia-smi -L
+      loop: "{{ health_gpu_containers }}"
+      register: hc_gpu_in_ctr
+      changed_when: false
+      failed_when: false
+
+    - name: Previous alert state
+      ansible.builtin.slurp:
+        src: "{{ health_state_dir }}/state.json"
+      register: hc_state_raw
+      failed_when: false
+
+    - name: Decide whether the GPU inference probe is due
+      vars:
+        prev: "{{ (hc_state_raw.content | b64decode | from_json) if hc_state_raw.content is defined else {} }}"
+      ansible.builtin.set_fact:
+        hc_prev: "{{ prev }}"
+        hc_probe_due: >-
+          {{ health_probe_force | bool
+             or (hc_now.stdout | int) - (prev.probe_at | default(0) | int) >= health_probe_interval_hours * 3600 }}
+
+    - name: Ollama address on the traefik network
+      ansible.builtin.command: >-
+        docker inspect -f '{{ "{{" }}(index .NetworkSettings.Networks "traefik").IPAddress{{ "}}" }}'
+        {{ health_namespace }}-ollama
+      register: hc_ollama_ip
+      changed_when: false
+      failed_when: false
+      when: hc_probe_due | bool
+
+    - name: GPU inference probe (embedding through Ollama)
+      ansible.builtin.uri:
+        url: "http://{{ hc_ollama_ip.stdout | trim }}:11434/api/embed"
+        method: POST
+        body_format: json
+        body:
+          model: "{{ health_probe_model }}"
+          input: "aistack health check"
+        timeout: "{{ health_probe_timeout }}"
+        status_code: 200
+      register: hc_probe
+      failed_when: false
+      when:
+        - hc_probe_due | bool
+        - hc_ollama_ip.rc | default(1) == 0
+        - hc_ollama_ip.stdout | trim | length > 0
+
+    - name: Ollama loaded models
+      ansible.builtin.command: docker exec {{ health_namespace }}-ollama ollama ps
+      register: hc_ollama
+      changed_when: false
+      failed_when: false
+
+    - name: State of GPU containers outside the aistack project
+      ansible.builtin.command: >-
+        docker inspect -f '{{ "{{" }}.Name{{ "}}" }}|{{ "{{" }}.State.Status{{ "}}" }}|{{ "{{" }}if .State.Health{{ "}}" }}{{ "{{" }}.State.Health.Status{{ "}}" }}{{ "{{" }}end{{ "}}" }}'
+        {{ item }}
+      loop: "{{ health_gpu_containers | reject('match', health_namespace ~ '-') | list }}"
+      register: hc_other
+      changed_when: false
+      failed_when: false
+
+    - name: Root filesystem usage
+      ansible.builtin.shell: df -P / | awk 'NR==2 {sub("%","",$5); print $5}'
+      register: hc_disk
+      changed_when: false
+      failed_when: false
+
+    # ─── Evaluate ──────────────────────────────────────────────────────────
+    # Each issue is {key, msg}. key is stable across runs (used to decide
+    # whether the problem set changed); msg carries the live numbers.
+    - name: Evaluate host / GPU / licence
+      vars:
+        hc_epoch: "{{ hc_now.stdout | int }}"
+        lic_lines: "{{ hc_licence.stdout_lines | default([]) | select | list }}"
+        ent_days: >-
+          {{ (((vgpu_entitlement_expiry ~ ' 00:00:00') | to_datetime('%Y-%m-%d %H:%M:%S')).timestamp()
+              - (hc_epoch | int)) / 86400 if vgpu_entitlement_expiry | length > 0 else 9999 }}
+      ansible.builtin.set_fact:
+        hc_issues: >-
+          {%- set out = [] -%}
+          {%- if hc_gridd.stdout != 'active' -%}
+            {%- set _ = out.append({'key': 'gridd', 'msg': 'nvidia-gridd is ' ~ (hc_gridd.stdout or 'unknown')}) -%}
+          {%- endif -%}
+          {%- if hc_smi.rc != 0 -%}
+            {%- set _ = out.append({'key': 'nvidia-smi', 'msg': 'nvidia-smi failed: ' ~ (hc_smi.stderr or hc_smi.stdout) | truncate(120)}) -%}
+          {%- else -%}
+            {%- for l in hc_smi.stdout_lines -%}
+              {%- set ecc = (l.split(',') | first | trim) -%}
+              {%- if ecc is match('^[0-9]+$') and ecc | int > 0 -%}
+                {%- set _ = out.append({'key': 'ecc', 'msg': ecc ~ ' uncorrectable ECC errors'}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- if lic_lines | length == 0 -%}
+            {%- set _ = out.append({'key': 'licence-missing', 'msg': 'No vGPU licence status reported'}) -%}
+          {%- endif -%}
+          {%- for l in lic_lines -%}
+            {%- set status, exp = l.split('|') -%}
+            {%- if not status.startswith('Licensed') -%}
+              {%- set _ = out.append({'key': 'licence-status', 'msg': 'vGPU licence: ' ~ status}) -%}
+            {%- elif exp | length == 0 -%}
+              {%- set _ = out.append({'key': 'licence-parse', 'msg': 'Could not parse licence expiry: ' ~ status}) -%}
+            {%- else -%}
+              {%- set hrs = ((exp | int) - (hc_epoch | int)) / 3600 -%}
+              {%- if hrs < vgpu_lease_min_hours -%}
+                {%- set _ = out.append({'key': 'licence-lease', 'msg': 'vGPU lease expires in %.1fh (renewals failing? check journalctl -u nvidia-gridd)' | format(hrs)}) -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if (ent_days | float) < vgpu_entitlement_warn_days -%}
+            {%- set _ = out.append({'key': 'entitlement', 'msg': 'vGPU entitlement ends ' ~ vgpu_entitlement_expiry ~ ' (%d days)' | format(ent_days | float)}) -%}
+          {%- endif -%}
+          {%- if hc_disk.stdout is match('^[0-9]+$') and hc_disk.stdout | int > health_disk_max_pct -%}
+            {%- set _ = out.append({'key': 'disk', 'msg': 'Root filesystem ' ~ hc_disk.stdout ~ '% full'}) -%}
+          {%- endif -%}
+          {{ out }}
+
+    - name: Evaluate containers / GPU passthrough / Ollama
+      vars:
+        rows: "{{ hc_ps.stdout_lines | map('split', '|') | list }}"
+        present: "{{ rows | map('first') | list }}"
+        ollama_rows: "{{ hc_ollama.stdout_lines[1:] | default([]) }}"
+      ansible.builtin.set_fact:
+        hc_issues: >-
+          {%- set out = hc_issues -%}
+          {%- if hc_services.rc != 0 or hc_ps.rc != 0 -%}
+            {%- set _ = out.append({'key': 'compose', 'msg': 'docker compose failed in ' ~ health_project_dir ~ ': ' ~ (hc_services.stderr ~ hc_ps.stderr) | truncate(120)}) -%}
+          {%- else -%}
+            {%- for svc in hc_services.stdout_lines | difference(present) -%}
+              {%- set _ = out.append({'key': 'missing:' ~ svc, 'msg': svc ~ ': container missing'}) -%}
+            {%- endfor -%}
+            {%- for svc, name, state, health, code in rows -%}
+              {%- if svc in health_oneshot_services and state == 'exited' and code == '0' -%}
+              {%- elif state != 'running' -%}
+                {%- set _ = out.append({'key': 'state:' ~ svc, 'msg': name ~ ': ' ~ state ~ (' (exit ' ~ code ~ ')' if state == 'exited' else '')}) -%}
+              {%- elif health == 'unhealthy' -%}
+                {%- set _ = out.append({'key': 'health:' ~ svc, 'msg': name ~ ': unhealthy'}) -%}
+              {%- endif -%}
+            {%- endfor -%}
+          {%- endif -%}
+          {%- for r in hc_gpu_in_ctr.results -%}
+            {%- if r.rc != 0 -%}
+              {%- set _ = out.append({'key': 'gpu-in:' ~ r.item, 'msg': r.item ~ ': GPU not visible (' ~ (r.stderr | trim | truncate(80)) ~ ')'}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if hc_ollama.rc != 0 -%}
+            {%- set _ = out.append({'key': 'ollama-api', 'msg': 'ollama ps failed: ' ~ (hc_ollama.stderr | trim | truncate(100))}) -%}
+          {%- endif -%}
+          {%- for l in ollama_rows if l | trim -%}
+            {%- if '100% GPU' not in l and (l.split() | first).split(':') | first not in health_cpu_ok_models -%}
+              {%- set _ = out.append({'key': 'ollama-cpu:' ~ l.split() | first, 'msg': 'Ollama model not fully on GPU: ' ~ (l.split() | first)}) -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- for r in hc_other.results -%}
+            {%- if r.rc != 0 -%}
+              {%- set _ = out.append({'key': 'state:' ~ r.item, 'msg': r.item ~ ': container missing'}) -%}
+            {%- else -%}
+              {%- set _n, st, hl = r.stdout.split('|') -%}
+              {%- if st != 'running' -%}
+                {%- set _ = out.append({'key': 'state:' ~ r.item, 'msg': r.item ~ ': ' ~ st}) -%}
+              {%- elif hl == 'unhealthy' -%}
+                {%- set _ = out.append({'key': 'health:' ~ r.item, 'msg': r.item ~ ': unhealthy'}) -%}
+              {%- endif -%}
+            {%- endif -%}
+          {%- endfor -%}
+          {%- if hc_probe_due | bool -%}
+            {%- if hc_probe is skipped or hc_probe.status | default(0) != 200
+                   or (hc_probe.json.embeddings | default([]) | length) == 0 -%}
+              {%- set _ = out.append({'key': 'gpu-probe', 'msg': 'GPU inference probe failed: ' ~ (hc_probe.msg | default('no Ollama address') | truncate(100))}) -%}
+            {%- elif hc_probe.elapsed > health_probe_slow_seconds -%}
+              {%- set _ = out.append({'key': 'gpu-probe-slow', 'msg': 'GPU inference probe took ' ~ hc_probe.elapsed ~ 's (limit ' ~ health_probe_slow_seconds ~ 's)'}) -%}
+            {%- endif -%}
+          {%- endif -%}
+          {{ out }}
+
+    - name: Work out whether to notify
+      vars:
+        prev: "{{ hc_prev }}"
+        fingerprint: "{{ hc_issues | map(attribute='key') | sort | join(',') }}"
+        prev_fp: "{{ prev.fingerprint | default('') }}"
+        since_last: "{{ (hc_now.stdout | int) - (prev.notified_at | default(0) | int) }}"
+      ansible.builtin.set_fact:
+        hc_fingerprint: "{{ fingerprint }}"
+        hc_prev_notified_at: "{{ prev.notified_at | default(0) | int }}"
+        hc_notify: >-
+          {{ 'test' if health_test_notification | bool
+             else 'problem' if fingerprint and (fingerprint != prev_fp or (since_last | int) >= health_repeat_hours * 3600)
+             else 'recovered' if not fingerprint and prev_fp
+             else 'none' }}
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: >-
+          {{ (hc_issues | map(attribute='msg') | list) if hc_issues else 'All checks passed' }}
+          — notify={{ hc_notify }}
+          — probe={{ ('%ss' | format(hc_probe.elapsed)) if hc_probe.elapsed is defined
+                     else 'failed' if hc_probe_due | bool else 'not due' }}
+
+    # ─── Notify ────────────────────────────────────────────────────────────
+    - name: Send Home Assistant notification
+      ansible.builtin.uri:
+        url: "{{ ha_url }}/api/services/notify/{{ ha_notify_service }}"
+        method: POST
+        headers:
+          Authorization: "Bearer {{ ha_token }}"
+        body_format: json
+        body:
+          title: >-
+            {{ {'problem': 'AI stack unhealthy', 'recovered': 'AI stack recovered',
+                'test': 'AI stack health check (test)'}[hc_notify] }} — {{ inventory_hostname }}
+          message: >-
+            {{ (hc_issues | map(attribute='msg') | join('\n'))
+               if hc_issues else 'All checks passing.' }}
+          data:
+            push:
+              interruption-level: "{{ 'time-sensitive' if hc_notify == 'problem' else 'active' }}"
+        status_code: 200
+        timeout: 15
+      when:
+        - hc_notify != 'none'
+        - ha_token | default('') | length > 0
+      register: hc_sent
+
+    - name: Warn that no notification channel is configured
+      ansible.builtin.debug:
+        msg: "ha_token is not set — would have sent a '{{ hc_notify }}' notification."
+      when:
+        - hc_notify != 'none'
+        - ha_token | default('') | length == 0
+
+    - name: Ensure state directory
+      ansible.builtin.file:
+        path: "{{ health_state_dir }}"
+        state: directory
+        mode: "0755"
+
+    - name: Record alert state
+      ansible.builtin.copy:
+        dest: "{{ health_state_dir }}/state.json"
+        content: >-
+          {{ {'fingerprint': hc_fingerprint,
+              'notified_at': (hc_now.stdout | int) if hc_sent is not skipped else (hc_prev_notified_at | int),
+              'probe_at': (hc_now.stdout | int)
+                          if hc_probe_due | bool and 'gpu-probe' not in (hc_issues | map(attribute='key'))
+                          else (hc_prev.probe_at | default(0) | int),
+              'checked_at': hc_now.stdout | int} | to_json }}
+        mode: "0644"
+      changed_when: false
+
+    - name: Fail the run when unhealthy
+      ansible.builtin.fail:
+        msg: "{{ hc_issues | map(attribute='msg') | join('; ') }}"
+      when: hc_issues | length > 0
