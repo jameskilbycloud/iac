@@ -19,7 +19,7 @@
 #   - GPU inference probe (every health_probe_interval_hours): a real embedding
 #     request through Ollama, so a GPU that is visible but can't compute (or is
 #     throttled) is caught. Re-probes every run while it is failing.
-#   - Other GPU consumers (Plex, Stash, FileFlows, Immich ML): running, not
+#   - Other GPU consumers (Stash, FileFlows, Immich ML): running, not
 #     unhealthy, GPU visible inside.
 #   - Disk: root filesystem below the usage threshold.
 #
@@ -61,7 +61,6 @@
       - "{{ health_namespace }}-comfyui"
       # Not speaches: CPU-only since 2026-12-04 (no GPU in the container).
       - immich_machine_learning
-      - plex
       - stash
       - fileflows-fileflows-1
     # Compose services that are allowed to have exited with code 0.
