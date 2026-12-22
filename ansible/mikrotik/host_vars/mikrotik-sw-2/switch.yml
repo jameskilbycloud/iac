@@ -40,9 +40,11 @@ interface_groups:
     - sfp-sfpplus2
     - sfp-sfpplus3
     - sfp-sfpplus4
-  core:           # sw-1 <-> UniFi only — the transit and DMZ have no business
-    - sfp-sfpplus3   # in the shed or the rack
+  core:           # sw-1 <-> UniFi only — the transit has no business in the
+    - sfp-sfpplus3   # shed or the rack
     - sfp-sfpplus4
+  shed:
+    - sfp-sfpplus1
   house_side:     # everything except sw-1 — for VLANs sw-1 doesn't carry
     - sfp-sfpplus1
     - sfp-sfpplus2
@@ -76,8 +78,9 @@ switch_vlans:
     tagged_groups: [vlan1_tagged]
     untagged_groups: [native_vlan1]
   - id: 2
-    name: DMZ       # gateway on the UniFi; DMZ VMs sit behind sw-1
-    tagged_groups: [core]
+    name: DMZ       # gateway on the UniFi; DMZ VMs sit behind sw-1, and the
+                    # Mac mini (Plex) behind the shed switch and its Flex Mini
+    tagged_groups: [core, shed]
   - id: 3
     name: NetMan
     bridge: true
